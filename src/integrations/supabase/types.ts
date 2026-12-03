@@ -25,6 +25,7 @@ export type Database = {
           target: string | null
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           action: string
           client_timestamp?: string | null
@@ -58,6 +59,7 @@ export type Database = {
           record_id: string
           table_name: string
         }
+        ComputedFields: never
         Insert: {
           action: string
           changed_at?: string | null
@@ -108,6 +110,7 @@ export type Database = {
           status: string
           updated_at: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           id?: string
@@ -157,6 +160,7 @@ export type Database = {
           location_id: string
           portal_user_id: string
         }
+        ComputedFields: never
         Insert: {
           granted_at?: string
           granted_by?: string | null
@@ -209,6 +213,7 @@ export type Database = {
           updated_at: string
           work_location: string | null
         }
+        ComputedFields: never
         Insert: {
           approval_status?: string
           approved_at?: string | null
@@ -269,6 +274,7 @@ export type Database = {
           tax_jurisdiction: string | null
           tax_rate: number | null
         }
+        ComputedFields: never
         Insert: {
           billing_address?: string | null
           business_type?: string
@@ -325,6 +331,7 @@ export type Database = {
           status: string
           updated_at: string
         }
+        ComputedFields: never
         Insert: {
           address?: string | null
           city?: string | null
@@ -400,6 +407,7 @@ export type Database = {
           rate_per_vehicle: number
           updated_at: string
         }
+        ComputedFields: never
         Insert: {
           client_id: string
           created_at?: string
@@ -454,6 +462,7 @@ export type Database = {
           vehicle_count: number
           work_date: string
         }
+        ComputedFields: never
         Insert: {
           client_id: string
           created_at?: string
@@ -507,6 +516,7 @@ export type Database = {
           work_log_ids: string[] | null
           work_submission_date: string | null
         }
+        ComputedFields: never
         Insert: {
           comment_text: string
           created_at?: string
@@ -554,6 +564,7 @@ export type Database = {
           report_id: string
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           body: string
           created_at?: string
@@ -593,6 +604,7 @@ export type Database = {
           user_agent: string | null
           viewport: string | null
         }
+        ComputedFields: never
         Insert: {
           admin_response?: string | null
           created_at?: string
@@ -635,6 +647,7 @@ export type Database = {
           longitude: number | null
           name: string
         }
+        ComputedFields: never
         Insert: {
           address?: string | null
           client_id: string
@@ -680,6 +693,7 @@ export type Database = {
           status: string
           wash_entry_id: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           employee_id: string
@@ -713,6 +727,7 @@ export type Database = {
           read_at: string
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           comment_id: string
           id?: string
@@ -757,6 +772,7 @@ export type Database = {
           reply_text: string
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           comment_id: string
           created_at?: string
@@ -814,6 +830,7 @@ export type Database = {
           task_label: string
           updated_at: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           department: string
@@ -891,6 +908,7 @@ export type Database = {
           task_label: string | null
           updated_at: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           department?: string | null
@@ -965,6 +983,7 @@ export type Database = {
           is_active: boolean
           updated_at: string
         }
+        ComputedFields: never
         Insert: {
           code: string
           created_at?: string
@@ -1000,6 +1019,7 @@ export type Database = {
           status: string
           updated_at: string
         }
+        ComputedFields: never
         Insert: {
           check_date?: string | null
           created_at?: string
@@ -1046,6 +1066,7 @@ export type Database = {
           task_label: string
           updated_at: string
         }
+        ComputedFields: never
         Insert: {
           code: string
           created_at?: string
@@ -1125,6 +1146,7 @@ export type Database = {
           updated_at: string
           work_type_id: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           id?: string
@@ -1179,6 +1201,7 @@ export type Database = {
           rate: number | null
           work_type_id: string
         }
+        ComputedFields: never
         Insert: {
           client_id: string
           created_at?: string
@@ -1227,7 +1250,7 @@ export type Database = {
       }
       report_templates: {
         Row: {
-          config: Json
+          config: NonNullable<Json>
           created_at: string
           created_by: string | null
           description: string | null
@@ -1240,8 +1263,9 @@ export type Database = {
           updated_at: string
           use_count: number
         }
+        ComputedFields: never
         Insert: {
-          config: Json
+          config: NonNullable<Json>
           created_at?: string
           created_by?: string | null
           description?: string | null
@@ -1255,7 +1279,7 @@ export type Database = {
           use_count?: number
         }
         Update: {
-          config?: Json
+          config?: NonNullable<Json>
           created_at?: string
           created_by?: string | null
           description?: string | null
@@ -1282,6 +1306,7 @@ export type Database = {
           updated_at: string | null
           updated_by: string | null
         }
+        ComputedFields: never
         Insert: {
           category?: string | null
           data_type?: string | null
@@ -1331,6 +1356,7 @@ export type Database = {
           old_value: string | null
           setting_key: string
         }
+        ComputedFields: never
         Insert: {
           change_reason?: string | null
           changed_at?: string | null
@@ -1374,6 +1400,7 @@ export type Database = {
           position: number
           ticket_id: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           description: string
@@ -1406,6 +1433,7 @@ export type Database = {
           ticket_id: string
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           body: string
           created_at?: string
@@ -1437,6 +1465,7 @@ export type Database = {
           last_viewed_at: string
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           id?: string
@@ -1467,6 +1496,7 @@ export type Database = {
           updated_at: string
           work_date: string | null
         }
+        ComputedFields: never
         Insert: {
           address?: string | null
           client_id?: string | null
@@ -1522,6 +1552,7 @@ export type Database = {
           location_id: string
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           id?: string
@@ -1567,6 +1598,7 @@ export type Database = {
           last_viewed_at: string
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           id?: string
@@ -1588,6 +1620,7 @@ export type Database = {
           role: Database["public"]["Enums"]["app_role"]
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string | null
           id?: string
@@ -1652,6 +1685,7 @@ export type Database = {
           two_factor_enabled: boolean | null
           vacation_until: string | null
         }
+        ComputedFields: never
         Insert: {
           account_locked_until?: string | null
           assigned_clients?: string[] | null
@@ -1786,6 +1820,7 @@ export type Database = {
           requested_for_week: string
           work_item_id: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           fulfilled_at?: string | null
@@ -1847,6 +1882,7 @@ export type Database = {
           is_active: boolean
           rate_config_id: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           id?: string
@@ -1882,6 +1918,7 @@ export type Database = {
           work_date: string
           work_item_id: string | null
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           employee_id: string
@@ -1942,6 +1979,7 @@ export type Database = {
           name: string
           rate_type: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           id?: string
@@ -1994,6 +2032,7 @@ export type Database = {
           training_completed: string[] | null
           vacation_until: string | null
         }
+        ComputedFields: never
         Insert: {
           assigned_clients?: string[] | null
           available_days?: string[] | null
@@ -2082,12 +2121,18 @@ export type Database = {
       }
     }
     Functions: {
-      auto_update_cutoff_date: { Args: never; Returns: undefined }
+      auto_update_cutoff_date: {
+        Args: Record<PropertyKey, never>
+        Returns: undefined
+      }
       can_delete_report_template: {
         Args: { _creator: string }
         Returns: boolean
       }
-      disable_inactive_portal_users: { Args: never; Returns: number }
+      disable_inactive_portal_users: {
+        Args: Record<PropertyKey, never>
+        Returns: number
+      }
       get_applicable_rate: {
         Args: {
           p_client_id?: string
@@ -2124,8 +2169,8 @@ export type Database = {
           work_date: string
         }[]
       }
-      get_last_monday: { Args: never; Returns: string }
-      get_next_sunday: { Args: never; Returns: string }
+      get_last_monday: { Args: Record<PropertyKey, never>; Returns: string }
+      get_next_sunday: { Args: Record<PropertyKey, never>; Returns: string }
       get_payroll_production_data: {
         Args: {
           p_employee_ids?: string[]
@@ -2160,7 +2205,7 @@ export type Database = {
         }[]
       }
       get_portal_account_status: {
-        Args: never
+        Args: Record<PropertyKey, never>
         Returns: {
           approval_status: string
           disabled_reason: string
@@ -2189,7 +2234,7 @@ export type Database = {
         }[]
       }
       get_portal_my_locations: {
-        Args: never
+        Args: Record<PropertyKey, never>
         Returns: {
           business_type: string
           client_name: string
@@ -2199,7 +2244,7 @@ export type Database = {
       }
       get_portal_user_id: { Args: { _user_id: string }; Returns: string }
       get_portal_users_email_auth: {
-        Args: never
+        Args: Record<PropertyKey, never>
         Returns: {
           has_email_provider: boolean
           portal_user_id: string
@@ -2244,7 +2289,7 @@ export type Database = {
           work_type_rate_type: string
         }[]
       }
-      get_super_admin_id: { Args: never; Returns: string }
+      get_super_admin_id: { Args: Record<PropertyKey, never>; Returns: string }
       get_user_display_info: {
         Args: { user_ids: string[] }
         Returns: {
@@ -2253,7 +2298,7 @@ export type Database = {
         }[]
       }
       get_users_for_managers: {
-        Args: never
+        Args: Record<PropertyKey, never>
         Returns: {
           assigned_clients: string[]
           available_days: string[]
