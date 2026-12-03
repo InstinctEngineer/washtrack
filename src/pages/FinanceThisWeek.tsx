@@ -1,7 +1,7 @@
 import { useState, useEffect, useMemo } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { format, startOfWeek, endOfWeek, parseISO } from 'date-fns';
-import { Download, Filter, ChevronUp, ChevronDown, ChevronsUpDown, X, Calendar as CalendarIcon } from 'lucide-react';
+import { Download, Filter, ChevronUp, ChevronDown, ChevronsUpDown, X, Calendar as CalendarIcon, MapPin } from 'lucide-react';
 import { supabase } from '@/integrations/supabase/client';
 import { Layout } from '@/components/Layout';
 import { Button } from '@/components/ui/button';
@@ -13,6 +13,7 @@ import { Checkbox } from '@/components/ui/checkbox';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { cn } from '@/lib/utils';
 import { exportToExcel } from '@/lib/excelExporter';
+import { parseGpsNote } from '@/lib/gpsNotes';
 import { toast } from 'sonner';
 
 interface FilterOption {
@@ -700,7 +701,31 @@ export default function FinanceThisWeek() {
                     <TableCell className="text-right">{log.quantity}</TableCell>
                     <TableCell className="text-right font-mono text-xs">${log.rate.toFixed(2)}</TableCell>
                     <TableCell className="text-right font-medium">${log.lineTotal.toFixed(2)}</TableCell>
-                    <TableCell className="text-muted-foreground text-xs max-w-32 truncate">{log.notes || '-'}</TableCell>
+                    <TableCell className="text-muted-foreground text-xs max-w-44">
+                      {(() => {
+                        const { textWithoutGps, gps } = parseGpsNote(log.notes);
+                        if (!textWithoutGps && !gps) return '-';
+                        return (
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            {textWithoutGps && (
+                              <span className="truncate" title={textWithoutGps}>{textWithoutGps}</span>
+                            )}
+                            {gps && (
+                              <a
+                                href={gps.mapsUrl}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                title={`${gps.lat}, ${gps.lng}${gps.accuracy ? ` (${gps.accuracy})` : ''}`}
+                                className="inline-flex items-center gap-0.5 text-primary hover:underline shrink-0"
+                              >
+                                <MapPin className="h-3 w-3" />
+                                <span>Map</span>
+                              </a>
+                            )}
+                          </div>
+                        );
+                      })()}
+                    </TableCell>
                   </TableRow>
                 ))
               )}

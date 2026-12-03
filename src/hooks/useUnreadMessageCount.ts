@@ -1,6 +1,13 @@
 import { useState, useEffect } from 'react';
 import { supabase } from '@/integrations/supabase/client';
 import { useAuth } from '@/contexts/AuthContext';
+import { isGpsOnlyNote } from '@/lib/gpsNotes';
+
+function isCountableMessage(commentText: string | null | undefined): boolean {
+  if (!commentText) return false;
+  if (commentText.startsWith('Response to your error report:')) return false;
+  return !isGpsOnlyNote(commentText);
+}
 
 export function useUnreadMessageCount() {
   const { user, userRole } = useAuth();
@@ -25,13 +32,14 @@ export function useUnreadMessageCount() {
       const lastViewed = viewData?.last_viewed_at || '1970-01-01T00:00:00Z';
 
       // Count messages created after last viewed
-      const { count, error } = await supabase
+      const { data, error } = await supabase
         .from('employee_comments')
-        .select('*', { count: 'exact', head: true })
+        .select('comment_text')
         .gt('created_at', lastViewed);
 
       if (error) throw error;
-      setUnreadCount(count || 0);
+      const countable = (data || []).filter(row => isCountableMessage(row.comment_text)).length;
+      setUnreadCount(countable);
     } catch (error) {
       console.error('Error fetching unread count:', error);
       setUnreadCount(0);
@@ -73,9 +81,11 @@ export function useUnreadMessageCount() {
           schema: 'public',
           table: 'employee_comments',
         },
-        () => {
-          // Increment count when new message arrives
-          setUnreadCount(prev => prev + 1);
+        (payload) => {
+          const text = (payload.new as { comment_text?: string } | null)?.comment_text;
+          if (isCountableMessage(text)) {
+            setUnreadCount(prev => prev + 1);
+          }
         }
       )
       .subscribe();

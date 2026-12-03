@@ -25,6 +25,7 @@ import { useUnreadTicketCount } from '@/hooks/useUnreadTicketCount';
 import { UserSearchInput } from '@/components/UserSearchInput';
 import { MyErrorReports } from '@/components/MyErrorReports';
 import { TicketList } from '@/components/tickets/TicketList';
+import { isGpsOnlyNote } from '@/lib/gpsNotes';
 
 
 interface EmployeeComment {
@@ -103,6 +104,7 @@ export default function Messages() {
   const [selectedLocation, setSelectedLocation] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [viewMode, setViewMode] = useState<'week' | 'all'>('week');
+  const [showGpsLogs, setShowGpsLogs] = useState(false);
   
   // Employee-specific state
   const [newMessage, setNewMessage] = useState('');
@@ -445,7 +447,10 @@ export default function Messages() {
     }
   };
 
+  const hiddenGpsCount = comments.filter(c => isGpsOnlyNote(c.comment_text)).length;
+
   const filteredComments = comments.filter(comment => {
+    if (!showGpsLogs && isGpsOnlyNote(comment.comment_text)) return false;
     if (!searchQuery) return true;
     const query = searchQuery.toLowerCase();
     return (
@@ -630,6 +635,18 @@ export default function Messages() {
                   className="pl-9"
                 />
               </div>
+
+              {(hiddenGpsCount > 0 || showGpsLogs) && (
+                <Button
+                  variant={showGpsLogs ? 'secondary' : 'outline'}
+                  size="sm"
+                  onClick={() => setShowGpsLogs(prev => !prev)}
+                  className="gap-1.5 shrink-0"
+                >
+                  <MapPin className="h-3.5 w-3.5" />
+                  {showGpsLogs ? 'Hide GPS logs' : `GPS logs (${hiddenGpsCount})`}
+                </Button>
+              )}
             </div>
           </CardContent>
         </Card>

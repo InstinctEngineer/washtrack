@@ -6,6 +6,7 @@ import { supabase } from '@/integrations/supabase/client';
 import { toast } from '@/hooks/use-toast';
 import { format, startOfWeek, isSameWeek } from 'date-fns';
 import { Send, MessageSquare, Reply } from 'lucide-react';
+import { isGpsOnlyNote } from '@/lib/gpsNotes';
 
 interface MessageReply {
   id: string;
@@ -94,7 +95,7 @@ export function EmployeeCommentSection({
         .order('created_at', { ascending: false });
 
       if (error) throw error;
-      const commentsData = data || [];
+      const commentsData = (data || []).filter(c => !isGpsOnlyNote(c.comment_text));
       setComments(commentsData);
 
       // Fetch replies for all comments

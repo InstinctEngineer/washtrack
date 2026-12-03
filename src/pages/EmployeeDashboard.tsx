@@ -23,6 +23,7 @@ import { AlertCircle, Clock, Truck, ChevronLeft, ChevronRight, CalendarDays, Sen
 import { useNavigate } from 'react-router-dom';
 import { toast } from 'sonner';
 import { getCurrentCutoff } from '@/lib/cutoff';
+import { isGpsOnlyNote } from '@/lib/gpsNotes';
 import { cn } from '@/lib/utils';
 import { useTableSort } from '@/hooks/useTableSort';
 import { SortableTableHead } from '@/components/SortableTableHead';
@@ -520,7 +521,7 @@ export default function EmployeeDashboard() {
       }
       
       // If there was a note, also create employee_comments entry for finance visibility
-      if (noteText && insertedLogs && insertedLogs.length > 0) {
+      if (noteText && !isGpsOnlyNote(noteText) && insertedLogs && insertedLogs.length > 0) {
         const weekStart = format(startOfWeek(new Date(), { weekStartsOn: 1 }), 'yyyy-MM-dd');
         await supabase.from('employee_comments').insert({
           employee_id: user.id,
@@ -727,11 +728,12 @@ export default function EmployeeDashboard() {
       .eq('week_start_date', weekStart)
       .order('created_at', { ascending: false });
     
-    setRecentComments(data || []);
+    const visibleComments = (data || []).filter(c => !isGpsOnlyNote(c.comment_text));
+    setRecentComments(visibleComments);
     
     // Fetch replies for these comments
-    if (data && data.length > 0) {
-      const commentIds = data.map(c => c.id);
+    if (visibleComments.length > 0) {
+      const commentIds = visibleComments.map(c => c.id);
       const { data: repliesData } = await supabase
         .from('message_replies')
         .select('*, users!message_replies_user_id_fkey(id, name)')
