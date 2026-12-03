@@ -4,7 +4,7 @@ import { CalendarRange, CheckCircle2, Download, Loader2, Lock, Plus, RefreshCw, 
 import { resolveWeekEnd } from '@/lib/weekEnd';
 import { logAction } from '@/lib/activityLogger';
 import { useAuth } from '@/contexts/AuthContext';
-import { isPeriodEditable } from '@/lib/payrollPeriod';
+import { isPeriodEditable, visiblePayrollPeriods } from '@/lib/payrollPeriod';
 import { aggregateWorkLogTotals, resolveLineQuantity, WorkLogForPayroll } from '@/lib/payrollTotals';
 import * as XLSX from 'xlsx';
 import { toast } from 'sonner';
@@ -91,9 +91,13 @@ const PayrollDashboard = () => {
   const [endLocked, setEndLocked] = useState(true);
   const [customEnd, setCustomEnd] = useState<string | null>(null);
   const [weeksListOpen, setWeeksListOpen] = useState(true);
+  const [showCompleted, setShowCompleted] = useState(false);
 
   const periodEnd = useMemo(() => resolveWeekEnd(periodStart, endLocked, customEnd), [periodStart, endLocked, customEnd]);
   const totalGross = useMemo(() => runLines.reduce((sum, line) => sum + line.rate * line.quantity + line.ot_hours * line.rate * 1.5, 0), [runLines]);
+  const openPeriods = useMemo(() => periods.filter(item => isPeriodEditable(item.status)), [periods]);
+  const completedCount = periods.length - openPeriods.length;
+  const listedPeriods = useMemo(() => visiblePayrollPeriods(periods, showCompleted), [periods, showCompleted]);
 
   const loadSetup = useCallback(async () => {
     setLoading(true);
@@ -318,7 +322,32 @@ const PayrollDashboard = () => {
                 <div className="space-y-2"><Label htmlFor="checkDate">Check date</Label><Input id="checkDate" type="date" disabled={!period} value={period?.check_date || ''} onChange={async event => { if (!period) return; const value = event.target.value || null; const { error } = await supabase.from('payroll_periods').update({ check_date: value }).eq('id', period.id); if (error) { toast.error('Could not save the check date'); return; } setPeriod({ ...period, check_date: value }); setPeriods(current => current.map(item => item.id === period.id ? { ...item, check_date: value } : item)); toast.success('Check date saved'); }} />{!period && <p className="text-xs text-muted-foreground">Create or open a week first.</p>}</div>
               </div>
               <div className="flex flex-wrap gap-2"><Button onClick={() => void createPeriod()} disabled={working}><Plus className="mr-2 h-4 w-4" />Create / Select Week</Button><Button variant="outline" onClick={() => void generateRun()} disabled={working || !period || !isPeriodEditable(period.status)}><RefreshCw className="mr-2 h-4 w-4" />Generate Run</Button></div>
-              {periods.length > 0 && (weeksListOpen || !period ? <div className="space-y-2"><div className="flex justify-end">{period && <Button size="sm" variant="ghost" onClick={() => setWeeksListOpen(false)}>Collapse</Button>}</div><div className="overflow-auto"><Table><TableHeader><TableRow><TableHead>Week</TableHead><TableHead>Check Date</TableHead><TableHead>Status</TableHead><TableHead /></TableRow></TableHeader><TableBody>{periods.map(item => <TableRow key={item.id}><TableCell>{item.period_start} – {item.period_end}</TableCell><TableCell>{item.check_date || '—'}</TableCell><TableCell><span className={`rounded-full px-2 py-0.5 text-xs capitalize ${item.status === 'completed' ? 'bg-green-500/15 text-green-600' : 'bg-muted text-muted-foreground'}`}>{item.status}</span></TableCell><TableCell className="text-right"><Button size="sm" variant="ghost" onClick={() => selectPeriod(item)}>Open</Button></TableCell></TableRow>)}</TableBody></Table></div></div> : <div className="flex flex-wrap items-center gap-3 rounded-md border px-3 py-2 text-sm"><span className="font-medium">{period.period_start} – {period.period_end}</span><span className="text-muted-foreground">Check date {period.check_date || '—'}</span><span className={`rounded-full px-2 py-0.5 text-xs capitalize ${period.status === 'completed' ? 'bg-green-500/15 text-green-600' : 'bg-muted text-muted-foreground'}`}>{period.status}</span><Button size="sm" variant="ghost" className="ml-auto" onClick={() => setWeeksListOpen(true)}>Show all weeks ({periods.length})</Button></div>)}
+              {periods.length > 0 && (weeksListOpen || !period ? (
+                <div className="space-y-2">
+                  {period && <div className="flex justify-end"><Button size="sm" variant="ghost" onClick={() => setWeeksListOpen(false)}>Collapse</Button></div>}
+                  {listedPeriods.length > 0 ? (
+                    <div className="overflow-auto"><Table><TableHeader><TableRow><TableHead>Week</TableHead><TableHead>Check Date</TableHead><TableHead>Status</TableHead><TableHead /></TableRow></TableHeader><TableBody>{listedPeriods.map(item => <TableRow key={item.id}><TableCell>{item.period_start} – {item.period_end}</TableCell><TableCell>{item.check_date || '—'}</TableCell><TableCell><span className={`rounded-full px-2 py-0.5 text-xs capitalize ${item.status === 'completed' ? 'bg-green-500/15 text-green-600' : 'bg-muted text-muted-foreground'}`}>{item.status}</span></TableCell><TableCell className="text-right"><Button size="sm" variant="ghost" onClick={() => selectPeriod(item)}>Open</Button></TableCell></TableRow>)}</TableBody></Table></div>
+                  ) : (
+                    <p className="text-sm text-muted-foreground">No open payroll weeks.</p>
+                  )}
+                  {completedCount > 0 && (
+                    <div><Button size="sm" variant="ghost" onClick={() => setShowCompleted(value => !value)}>{showCompleted ? 'Hide completed' : `Show completed (${completedCount})`}</Button></div>
+                  )}
+                </div>
+              ) : (
+                <div className="flex flex-wrap items-center gap-3 rounded-md border px-3 py-2 text-sm">
+                  <span className="font-medium">{period.period_start} – {period.period_end}</span>
+                  <span className="text-muted-foreground">Check date {period.check_date || '—'}</span>
+                  <span className={`rounded-full px-2 py-0.5 text-xs capitalize ${period.status === 'completed' ? 'bg-green-500/15 text-green-600' : 'bg-muted text-muted-foreground'}`}>{period.status}</span>
+                  {showCompleted ? (
+                    <Button size="sm" variant="ghost" className="ml-auto" onClick={() => setWeeksListOpen(true)}>Show all weeks ({periods.length})</Button>
+                  ) : openPeriods.length > 0 ? (
+                    <Button size="sm" variant="ghost" className="ml-auto" onClick={() => setWeeksListOpen(true)}>Show open weeks ({openPeriods.length})</Button>
+                  ) : completedCount > 0 ? (
+                    <Button size="sm" variant="ghost" className="ml-auto" onClick={() => { setShowCompleted(true); setWeeksListOpen(true); }}>Show completed ({completedCount})</Button>
+                  ) : null}
+                </div>
+              ))}
             </CardContent>
           </Card>
           <Card>
@@ -392,12 +421,12 @@ const PayrollDashboard = () => {
           <CardContent className="space-y-4">
             <div className="max-w-md space-y-2">
               <Label htmlFor="hours-week">Payroll week</Label>
-              <Select value={period?.id || ''} disabled={working} onValueChange={id => { const selected = periods.find(item => item.id === id); if (selected) void selectPeriod(selected); }}>
-                <SelectTrigger id="hours-week"><SelectValue placeholder="Select a payroll week" /></SelectTrigger>
-                <SelectContent>{periods.map(item => <SelectItem key={item.id} value={item.id}>{item.period_start} – {item.period_end} · {item.status}</SelectItem>)}</SelectContent>
+              <Select value={period && isPeriodEditable(period.status) ? period.id : ''} disabled={working} onValueChange={id => { const selected = openPeriods.find(item => item.id === id); if (selected) void selectPeriod(selected); }}>
+                <SelectTrigger id="hours-week"><SelectValue placeholder="Select an open payroll week" /></SelectTrigger>
+                <SelectContent>{openPeriods.map(item => <SelectItem key={item.id} value={item.id}>{item.period_start} – {item.period_end} · {item.status}</SelectItem>)}</SelectContent>
               </Select>
-              {!period && <p className="text-sm text-muted-foreground">Select a week before uploading hours.{periods.length === 0 && ' Create one in Weekly Run first.'}</p>}
-              {period && !isPeriodEditable(period.status) && <p className="text-sm text-muted-foreground">This week is completed. Reopen it in Weekly Run before uploading hours.</p>}
+              {!period && <p className="text-sm text-muted-foreground">Select an open week before uploading hours.{openPeriods.length === 0 && ' Create one in Weekly Run first.'}</p>}
+              {period && !isPeriodEditable(period.status) && <p className="text-sm text-muted-foreground">This week is completed. Reopen it in Weekly Run or pick an open week before uploading hours.</p>}
             </div>
             <div className="rounded-md border border-dashed p-8 text-center">
               <Input aria-label="Hours file" type="file" accept=".csv,.xlsx,.xls" disabled={working} onInput={event => setHoursFile(event.currentTarget.files?.[0] || null)} onChange={event => setHoursFile(event.currentTarget.files?.[0] || null)} />
