@@ -5,6 +5,7 @@ import { resolveWeekEnd } from '@/lib/weekEnd';
 import { logAction } from '@/lib/activityLogger';
 import { useAuth } from '@/contexts/AuthContext';
 import { isPeriodEditable } from '@/lib/payrollPeriod';
+import { aggregateWorkLogTotals, resolveLineQuantity, WorkLogForPayroll } from '@/lib/payrollTotals';
 import * as XLSX from 'xlsx';
 import { toast } from 'sonner';
 import { Layout } from '@/components/Layout';
@@ -175,28 +176,25 @@ const PayrollDashboard = () => {
     setWorking(true);
     const activeLines = payLines.filter(line => line.is_active && line.effective_date <= period.period_end && (!line.end_date || line.end_date >= period.period_start));
     const [workLogsResult, mapsResult, hoursResult] = await Promise.all([
-      supabase.from('work_logs').select('employee_id, quantity, work_item:work_items(rate_config:rate_configs(work_type_id))').gte('work_date', period.period_start).lte('work_date', period.period_end),
+      supabase.from('work_logs').select('employee_id, quantity, work_item:work_items(rate_config:rate_configs(work_type_id)), direct_rc:rate_configs(work_type_id)').gte('work_date', period.period_start).lte('work_date', period.period_end),
       supabase.from('payroll_work_type_map').select('work_type_id, pay_code_id').is('location_id', null),
       supabase.from('payroll_hours_imports').select('employee_id, employee_line_id, provider_employee_number, raw_name, hours, ot_hours').eq('period_id', period.id),
     ]);
     if (workLogsResult.error || mapsResult.error || hoursResult.error) { setWorking(false); toast.error('Could not read payroll source data'); return; }
 
     const codeByWorkType = new Map(((mapsResult.data || []) as Array<{ work_type_id: string; pay_code_id: string }>).map(item => [item.work_type_id, item.pay_code_id]));
-    const unitTotals = new Map<string, number>();
-    (workLogsResult.data || []).forEach((log: any) => {
-      const payCodeId = codeByWorkType.get(log.work_item?.rate_config?.work_type_id);
-      if (payCodeId) unitTotals.set(`${log.employee_id}|${payCodeId}`, (unitTotals.get(`${log.employee_id}|${payCodeId}`) || 0) + Number(log.quantity || 0));
-    });
+    const unitTotals = aggregateWorkLogTotals((workLogsResult.data || []) as WorkLogForPayroll[], codeByWorkType);
     const importedHours = (hoursResult.data || []) as Array<{ employee_id: string | null; employee_line_id: string | null; provider_employee_number: string | null; raw_name: string; hours: number; ot_hours: number }>;
     const rows = activeLines.map(line => {
       const hours = importedHours.filter(item => item.employee_line_id === line.id || (item.employee_id && item.employee_id === line.employee_id) || (item.provider_employee_number && item.provider_employee_number === line.provider_employee_number) || item.raw_name.trim().toLowerCase() === line.display_name.trim().toLowerCase());
       const isHourly = line.pay_type.trim().toLowerCase() === 'hourly';
-      const isSalary = line.pay_type.trim().toLowerCase() === 'salary';
+      const loggedTotal = unitTotals.get(`${line.employee_id}|${line.pay_code_id}`) || 0;
+      const importedHoursTotal = hours.reduce((sum, item) => sum + Number(item.hours || 0), 0);
       return {
         period_id: period.id, employee_line_id: line.id, employee_id: line.employee_id, notes: null,
         code: line.pay_code?.code || '', department: line.department, task_label: line.task_label,
         display_name: line.display_name, provider_employee_number: line.provider_employee_number, rate: line.rate,
-        quantity: isHourly ? hours.reduce((sum, item) => sum + Number(item.hours || 0), 0) : isSalary ? 1 : unitTotals.get(`${line.employee_id}|${line.pay_code_id}`) || 0,
+        quantity: resolveLineQuantity(line.pay_type, loggedTotal, importedHoursTotal),
         ot_hours: isHourly ? hours.reduce((sum, item) => sum + Number(item.ot_hours || 0), 0) : 0,
         pay_type: line.pay_type, sort_order: line.sort_order || 0,
       };
