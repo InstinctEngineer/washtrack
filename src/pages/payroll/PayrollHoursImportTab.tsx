@@ -5,8 +5,8 @@ import * as XLSX from 'xlsx';
 import { toast } from 'sonner';
 import { useAuth } from '@/contexts/AuthContext';
 import { logAction } from '@/lib/activityLogger';
-import { isPeriodEditable } from '@/lib/payrollPeriod';
-import { EmployeeTotalCheck, JobMatchContext, lineBelongsToRow, matchJobToLine, nameVariants, normalizeText, ParsedHoursRow, parseTimeCardRows } from '@/lib/timeCardParser';
+import { isPeriodEditable, isUnmappedImportRow } from '@/lib/payrollPeriod';
+import { EmployeeTotalCheck, JobMatchContext, lineBelongsToRow, matchJobToLine, nameVariants, normalizeEmployeeNumber, normalizeText, ParsedHoursRow, parseTimeCardRows } from '@/lib/timeCardParser';
 import { usePayCodes, payCodeLabel } from '@/hooks/usePayCodes';
 import { supabase } from '@/integrations/supabase/client';
 import { Button } from '@/components/ui/button';
@@ -24,7 +24,8 @@ type Period = { id: string; period_start: string; period_end: string; check_date
 type WorkType = { id: string; name: string };
 type JobAlias = { id: string; job_name: string; job_name_normalized: string; pay_code_id: string };
 type ImportedRow = { id: string; employee_id: string | null; employee_line_id: string | null; raw_name: string; provider_employee_number: string | null; department: string | null; task_label: string | null; hours: number; ot_hours: number };
-type PreviewRow = ParsedHoursRow & { employee_id: string | null; employee_line_id: string | null; matched_label: string | null };
+type MatchBasis = 'number' | 'name' | 'unknown_number';
+type PreviewRow = ParsedHoursRow & { employee_id: string | null; employee_line_id: string | null; matched_label: string | null; match_basis: MatchBasis };
 
 type Props = {
   period: Period | null;
@@ -38,9 +39,10 @@ type Props = {
   setWorking: (working: boolean) => void;
   onGenerateRun: () => Promise<void>;
   onReloadSetup: () => Promise<void>;
+  onImportsChanged: () => Promise<void>;
 };
 
-export default function PayrollHoursImportTab({ period, openPeriods, onSelectPeriod, employees, payLines, workTypes, workTypeCodes, working, setWorking, onGenerateRun, onReloadSetup }: Props) {
+export default function PayrollHoursImportTab({ period, openPeriods, onSelectPeriod, employees, payLines, workTypes, workTypeCodes, working, setWorking, onGenerateRun, onReloadSetup, onImportsChanged }: Props) {
   const { user } = useAuth();
   const { payCodes, activePayCodes, payCodeById } = usePayCodes();
   const [hoursFile, setHoursFile] = useState<File | null>(null);
@@ -49,6 +51,7 @@ export default function PayrollHoursImportTab({ period, openPeriods, onSelectPer
   const [preview, setPreview] = useState<{ rows: PreviewRow[]; mismatches: EmployeeTotalCheck[]; filename: string } | null>(null);
   const [rememberMapping, setRememberMapping] = useState(true);
   const [needsRegenerate, setNeedsRegenerate] = useState(false);
+  const [pickedEmployees, setPickedEmployees] = useState<Record<string, string>>({});
   const [addTarget, setAddTarget] = useState<ImportedRow | null>(null);
   const [addForm, setAddForm] = useState({ employee_id: '', pay_code_id: '', department: '', task_label: '', rate: '0', pay_type: 'Hourly' });
 
@@ -80,10 +83,25 @@ export default function PayrollHoursImportTab({ period, openPeriods, onSelectPer
     return { aliases: aliasMap, workTypeNamesByCode: wtByCode, descriptionByCode: descByCode };
   }, [aliases, workTypes, workTypeCodes, payCodes]);
 
-  const resolveEmployeeId = (rawName: string, lines: PayLine[]) => {
-    if (lines[0]?.employee_id) return lines[0].employee_id;
-    const variants = nameVariants(rawName);
-    return employees.find(emp => nameVariants(emp.name).some(name => variants.includes(name)))?.id ?? null;
+  const resolveEmployeeMatch = (row: { raw_name: string; provider_employee_number?: string | null; employee_id?: string | null }): { employee_id: string | null; empLines: PayLine[]; match_basis: MatchBasis } => {
+    const num = normalizeEmployeeNumber(row.provider_employee_number);
+    if (num) {
+      const byLineNum = payLines.filter(line => normalizeEmployeeNumber(line.provider_employee_number) === num);
+      if (byLineNum.length > 0) {
+        const empId = byLineNum.find(line => line.employee_id)?.employee_id ?? null;
+        const allLines = empId ? payLines.filter(line => line.employee_id === empId || normalizeEmployeeNumber(line.provider_employee_number) === num) : byLineNum;
+        return { employee_id: empId, empLines: allLines, match_basis: 'number' };
+      }
+      const byWashTrackId = employees.find(emp => normalizeEmployeeNumber(emp.employee_id) === num);
+      if (byWashTrackId) {
+        return { employee_id: byWashTrackId.id, empLines: payLines.filter(line => line.employee_id === byWashTrackId.id), match_basis: 'number' };
+      }
+      return { employee_id: null, empLines: [], match_basis: 'unknown_number' };
+    }
+    const empLines = payLines.filter(line => lineBelongsToRow(line, row));
+    const variants = nameVariants(row.raw_name);
+    const employee_id = empLines.find(line => line.employee_id)?.employee_id ?? employees.find(emp => nameVariants(emp.name).some(name => variants.includes(name)))?.id ?? null;
+    return { employee_id, empLines, match_basis: 'name' };
   };
 
   const preparePreview = async () => {
@@ -97,12 +115,11 @@ export default function PayrollHoursImportTab({ period, openPeriods, onSelectPer
       const parsed = parseTimeCardRows(rawRows);
       if (parsed.rows.length === 0) { toast.error('No employee rows were found in that file'); return; }
       const rows: PreviewRow[] = parsed.rows.map(row => {
-        const empLines = payLines.filter(line => lineBelongsToRow(line, row));
-        const employee_id = resolveEmployeeId(row.raw_name, empLines);
-        const lineId = row.task_label ? matchJobToLine(row.task_label, empLines, matchContext) : null;
+        const { employee_id, empLines, match_basis } = resolveEmployeeMatch(row);
+        const lineId = match_basis !== 'unknown_number' && row.task_label ? matchJobToLine(row.task_label, empLines, matchContext) : null;
         const matched = lineId ? empLines.find(line => line.id === lineId) : undefined;
         const matched_label = matched ? `${matched.pay_code?.code || ''} · ${matched.task_label}` : null;
-        return { ...row, employee_id, employee_line_id: lineId, matched_label };
+        return { ...row, employee_id, employee_line_id: lineId, matched_label, match_basis };
       });
       setPreview({ rows, mismatches: parsed.mismatches, filename: hoursFile.name });
     } catch (error) {
@@ -127,7 +144,7 @@ export default function PayrollHoursImportTab({ period, openPeriods, onSelectPer
       }));
       const { error: insertError } = await supabase.from('payroll_hours_imports').insert(payload);
       if (insertError) throw insertError;
-      const unmatched = preview.rows.filter(row => row.task_label && !row.employee_line_id).length;
+      const unmatched = preview.rows.filter(isUnmappedImportRow).length;
       setPreview(null);
       await loadImports(period.id);
       toast.success(unmatched > 0 ? `Imported ${payload.length} rows (${unmatched} unmatched job${unmatched === 1 ? '' : 's'} below)` : `Imported ${payload.length} hour rows`);
@@ -157,14 +174,14 @@ export default function PayrollHoursImportTab({ period, openPeriods, onSelectPer
     await saveAliasIfWanted(row.task_label, line.pay_code_id);
     logAction('payroll_job_mapped', row.id, { period_id: period.id, raw_name: row.raw_name, job: row.task_label, pay_code_id: line.pay_code_id, employee_line_id: line.id, remembered: rememberMapping });
     await loadImports(period.id);
+    await onImportsChanged();
     setNeedsRegenerate(true);
     setWorking(false);
     toast.success(`Assigned "${row.task_label}" to ${line.pay_code?.code || ''} · ${line.task_label}`);
   };
 
   const openAddLine = (row: ImportedRow) => {
-    const empLines = payLines.filter(line => lineBelongsToRow(line, row));
-    const empId = row.employee_id || resolveEmployeeId(row.raw_name, empLines) || '';
+    const empId = pickedEmployees[row.id] || row.employee_id || resolveEmployeeMatch(row).employee_id || '';
     setAddForm({ employee_id: empId, pay_code_id: '', department: row.department || '', task_label: row.task_label || '', rate: '0', pay_type: 'Hourly' });
     setAddTarget(row);
   };
@@ -198,8 +215,8 @@ export default function PayrollHoursImportTab({ period, openPeriods, onSelectPer
     else { setAliases(current => current.filter(item => item.id !== alias.id)); toast.success(`Removed mapping for "${alias.job_name}"`); }
   };
 
-  const unmatchedRows = useMemo(() => importedRows.filter(row => !row.employee_line_id && (row.task_label || '').trim() !== ''), [importedRows]);
-  const previewUnmatchedCount = useMemo(() => preview ? preview.rows.filter(row => row.task_label && !row.employee_line_id).length : 0, [preview]);
+  const unmatchedRows = useMemo(() => importedRows.filter(isUnmappedImportRow), [importedRows]);
+  const previewUnmatchedCount = useMemo(() => preview ? preview.rows.filter(isUnmappedImportRow).length : 0, [preview]);
 
   return (
     <div className="space-y-6">
@@ -246,21 +263,33 @@ export default function PayrollHoursImportTab({ period, openPeriods, onSelectPer
           </CardHeader>
           <CardContent>
             <div className="overflow-auto">
-              <Table className="min-w-[760px]">
-                <TableHeader><TableRow><TableHead>Employee</TableHead><TableHead>Job</TableHead><TableHead>Team</TableHead><TableHead>Hours</TableHead><TableHead>Assign to pay line</TableHead></TableRow></TableHeader>
+              <Table className="min-w-[880px]">
+                <TableHeader><TableRow><TableHead>Employee</TableHead><TableHead>Employee #</TableHead><TableHead>Job</TableHead><TableHead>Team</TableHead><TableHead>Hours</TableHead><TableHead>Assign to pay line</TableHead></TableRow></TableHeader>
                 <TableBody>
                   {unmatchedRows.map(row => {
-                    const empLines = payLines.filter(line => lineBelongsToRow(line, row));
+                    const unknownNumber = !row.employee_id && Boolean((row.provider_employee_number || '').trim());
+                    const chosenEmployeeId = pickedEmployees[row.id] || row.employee_id || '';
+                    const empLines = chosenEmployeeId ? payLines.filter(line => line.employee_id === chosenEmployeeId) : unknownNumber ? [] : payLines.filter(line => lineBelongsToRow(line, row));
                     return (
                       <TableRow key={row.id}>
-                        <TableCell>{row.raw_name}</TableCell>
-                        <TableCell className="font-medium">{row.task_label}</TableCell>
+                        <TableCell>
+                          <div>{row.raw_name}</div>
+                          {unknownNumber && <span className="mt-1 inline-block rounded-full bg-destructive/10 px-2 py-0.5 text-xs font-medium text-destructive">Unknown employee #</span>}
+                        </TableCell>
+                        <TableCell>{row.provider_employee_number || '—'}</TableCell>
+                        <TableCell className="font-medium">{row.task_label || '—'}</TableCell>
                         <TableCell>{row.department || '—'}</TableCell>
                         <TableCell>{row.hours}{row.ot_hours > 0 ? ` (+${row.ot_hours} OT)` : ''}</TableCell>
                         <TableCell>
                           <div className="flex flex-wrap items-center gap-2">
+                            {unknownNumber && (
+                              <select aria-label={`Employee for ${row.raw_name} ${row.task_label || ''}`} className="h-9 w-48 rounded-md border bg-background px-2 text-sm" disabled={!editable || working} value={chosenEmployeeId} onChange={event => setPickedEmployees(current => ({ ...current, [row.id]: event.target.value }))}>
+                                <option value="">Choose employee…</option>
+                                {employees.map(emp => <option key={emp.id} value={emp.id}>{emp.name}</option>)}
+                              </select>
+                            )}
                             <select aria-label={`Assign ${row.raw_name} ${row.task_label}`} className="h-9 w-64 rounded-md border bg-background px-2 text-sm" disabled={!editable || working} defaultValue="" onChange={event => { const line = empLines.find(item => item.id === event.target.value); if (line) void assignRowToLine(row, line); }}>
-                              <option value="">{empLines.length ? 'Choose pay line…' : 'No pay lines for employee'}</option>
+                              <option value="">{unknownNumber && !chosenEmployeeId ? 'Pick an employee first…' : empLines.length ? 'Choose pay line…' : 'No pay lines for employee'}</option>
                               {empLines.map(line => <option key={line.id} value={line.id}>{line.pay_code?.code || ''} · {line.task_label} ({line.pay_type})</option>)}
                             </select>
                             <Button size="sm" variant="outline" disabled={!editable || working} onClick={() => openAddLine(row)}><Plus className="mr-1 h-3.5 w-3.5" />Add pay line</Button>
@@ -315,16 +344,32 @@ export default function PayrollHoursImportTab({ period, openPeriods, onSelectPer
           )}
           {preview && (
             <div className="overflow-auto">
-              <Table className="min-w-[640px]">
-                <TableHeader><TableRow><TableHead>Employee</TableHead><TableHead>Job</TableHead><TableHead>Team</TableHead><TableHead>Hours</TableHead><TableHead>Match</TableHead></TableRow></TableHeader>
+              <Table className="min-w-[740px]">
+                <TableHeader><TableRow><TableHead>Employee</TableHead><TableHead>Employee #</TableHead><TableHead>Job</TableHead><TableHead>Team</TableHead><TableHead>Hours</TableHead><TableHead>Match</TableHead></TableRow></TableHeader>
                 <TableBody>
                   {preview.rows.map((row, index) => (
                     <TableRow key={`${row.raw_name}-${row.task_label}-${index}`}>
                       <TableCell>{row.raw_name}</TableCell>
+                      <TableCell>{row.provider_employee_number || '—'}</TableCell>
                       <TableCell>{row.task_label || '—'}</TableCell>
                       <TableCell>{row.department || '—'}</TableCell>
                       <TableCell>{row.hours}{row.ot_hours > 0 ? ` (+${row.ot_hours} OT)` : ''}</TableCell>
-                      <TableCell>{row.matched_label ? <span className="text-sm">{row.matched_label}</span> : row.task_label ? <span className="rounded-full bg-destructive/10 px-2 py-0.5 text-xs font-medium text-destructive">Unmatched</span> : <span className="text-xs text-muted-foreground">Employee total</span>}</TableCell>
+                      <TableCell>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {row.match_basis === 'unknown_number' ? (
+                            <span className="rounded-full bg-destructive/10 px-2 py-0.5 text-xs font-medium text-destructive">Unknown employee #</span>
+                          ) : row.matched_label ? (
+                            <span className="text-sm">{row.matched_label}</span>
+                          ) : row.task_label ? (
+                            <span className="rounded-full bg-destructive/10 px-2 py-0.5 text-xs font-medium text-destructive">Unmatched</span>
+                          ) : (
+                            <span className="text-xs text-muted-foreground">Employee total</span>
+                          )}
+                          {row.match_basis === 'name' && (
+                            <span className="rounded-full bg-amber-500/15 px-2 py-0.5 text-xs font-medium text-amber-700 dark:text-amber-400">Matched by name (no employee #)</span>
+                          )}
+                        </div>
+                      </TableCell>
                     </TableRow>
                   ))}
                 </TableBody>

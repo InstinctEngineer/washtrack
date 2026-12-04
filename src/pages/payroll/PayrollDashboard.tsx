@@ -4,7 +4,7 @@ import { CalendarRange, CheckCircle2, Download, Loader2, Lock, Plus, RefreshCw, 
 import { resolveWeekEnd } from '@/lib/weekEnd';
 import { logAction } from '@/lib/activityLogger';
 import { useAuth } from '@/contexts/AuthContext';
-import { isPeriodEditable, visiblePayrollPeriods } from '@/lib/payrollPeriod';
+import { canCompletePeriod, countUnmappedImports, ImportRowForCompletion, isPeriodEditable, visiblePayrollPeriods } from '@/lib/payrollPeriod';
 import { aggregateWorkLogTotals, resolveLineQuantity, WorkLogForPayroll } from '@/lib/payrollTotals';
 import { filterImportedHoursForLine, ImportedHoursRecord } from '@/lib/timeCardParser';
 import { toast } from 'sonner';
@@ -72,6 +72,7 @@ const PayrollDashboard = () => {
   const [customEnd, setCustomEnd] = useState<string | null>(null);
   const [weeksListOpen, setWeeksListOpen] = useState(true);
   const [showCompleted, setShowCompleted] = useState(false);
+  const [unmappedImportCount, setUnmappedImportCount] = useState(0);
 
   const periodEnd = useMemo(() => resolveWeekEnd(periodStart, endLocked, customEnd), [periodStart, endLocked, customEnd]);
   const totalGross = useMemo(() => runLines.reduce((sum, line) => sum + line.rate * line.quantity + line.ot_hours * line.rate * 1.5, 0), [runLines]);
@@ -101,11 +102,16 @@ const PayrollDashboard = () => {
   const loadRun = useCallback(async (selectedPeriod: Period | null) => {
     if (!selectedPeriod) {
       setRunLines([]);
+      setUnmappedImportCount(0);
       return;
     }
-    const { data, error } = await supabase.from('payroll_run_lines').select('*').eq('period_id', selectedPeriod.id).order('sort_order').order('display_name');
-    if (error) toast.error('Could not load payroll run');
-    setRunLines((data || []) as RunLine[]);
+    const [runResult, importsResult] = await Promise.all([
+      supabase.from('payroll_run_lines').select('*').eq('period_id', selectedPeriod.id).order('sort_order').order('display_name'),
+      supabase.from('payroll_hours_imports').select('employee_id, employee_line_id, task_label, provider_employee_number').eq('period_id', selectedPeriod.id),
+    ]);
+    if (runResult.error) toast.error('Could not load payroll run');
+    setRunLines((runResult.data || []) as RunLine[]);
+    setUnmappedImportCount(countUnmappedImports((importsResult.data || []) as ImportRowForCompletion[]));
   }, []);
 
   useEffect(() => { void loadSetup(); }, [loadSetup]);
@@ -144,6 +150,10 @@ const PayrollDashboard = () => {
 
   const setPeriodStatus = async (next: 'completed' | 'draft') => {
     if (!period) return;
+    if (next === 'completed' && !canCompletePeriod(period.status, unmappedImportCount)) {
+      toast.error(`Map all ${unmappedImportCount} unmatched job${unmappedImportCount === 1 ? '' : 's'} on Import Hours before completing this week`);
+      return;
+    }
     if (next === 'completed' && !window.confirm('Mark this week completed? No further edits to hours, notes or regeneration. You can reopen it later.')) return;
     const patch = next === 'completed' ? { status: 'completed', locked_at: new Date().toISOString(), locked_by: user?.id ?? null } : { status: 'draft', locked_at: null, locked_by: null };
     const { error } = await supabase.from('payroll_periods').update(patch).eq('id', period.id);
@@ -309,7 +319,7 @@ const PayrollDashboard = () => {
             </CardContent>
           </Card>
           <Card>
-            <CardHeader><CardTitle className="flex flex-wrap items-center justify-between gap-2 text-lg"><span>Payroll lines {period && <span className="text-muted-foreground">· {runLines.length}</span>}</span><div className="flex flex-wrap items-center gap-2">{period && (isPeriodEditable(period.status) ? <Button variant="secondary" onClick={() => void setPeriodStatus('completed')}><CheckCircle2 className="mr-2 h-4 w-4" />Mark completed</Button> : <Button variant="outline" onClick={() => void setPeriodStatus('draft')}>Reopen week</Button>)}{period && !isPeriodEditable(period.status) && <span className="text-sm font-normal text-muted-foreground">This week is completed.</span>}</div></CardTitle><CardDescription>Every employee may have multiple rows — one for each code, task, or department.</CardDescription></CardHeader>
+            <CardHeader><CardTitle className="flex flex-wrap items-center justify-between gap-2 text-lg"><span>Payroll lines {period && <span className="text-muted-foreground">· {runLines.length}</span>}</span><div className="flex flex-wrap items-center gap-2">{period && (isPeriodEditable(period.status) ? <span title={unmappedImportCount > 0 ? `${unmappedImportCount} unmapped job${unmappedImportCount === 1 ? '' : 's'} on Import Hours must be mapped before completing this week` : undefined}><Button variant="secondary" disabled={working || !canCompletePeriod(period.status, unmappedImportCount)} onClick={() => void setPeriodStatus('completed')}><CheckCircle2 className="mr-2 h-4 w-4" />Mark completed</Button></span> : <Button variant="outline" onClick={() => void setPeriodStatus('draft')}>Reopen week</Button>)}{period && !isPeriodEditable(period.status) && <span className="text-sm font-normal text-muted-foreground">This week is completed.</span>}</div></CardTitle><CardDescription>Every employee may have multiple rows — one for each code, task, or department.</CardDescription></CardHeader>
             <CardContent>
               {runLines.length === 0 ? <p className="py-8 text-center text-sm text-muted-foreground">Create a week and generate a run to see payroll lines.</p> : <div className="overflow-auto"><Table className="min-w-[1050px]"><TableHeader><TableRow><TableHead>Notes</TableHead><TableHead>Code</TableHead><TableHead>Department</TableHead><TableHead>Task</TableHead><TableHead>Name</TableHead><TableHead>Employee #</TableHead><TableHead>Rate</TableHead><TableHead>Hrs / Units</TableHead><TableHead>OT Hours</TableHead><TableHead>Type</TableHead><TableHead>Gross</TableHead></TableRow></TableHeader><TableBody>{runLines.map(line => <TableRow key={line.id}><TableCell><Input className="w-28" value={line.notes || ''} onChange={event => void updateRunLine(line, 'notes', event.target.value)} disabled={!isPeriodEditable(period?.status)} /></TableCell><TableCell>{line.code}</TableCell><TableCell>{line.department}</TableCell><TableCell>{line.task_label}</TableCell><TableCell>{line.display_name}</TableCell><TableCell>{line.provider_employee_number || '—'}</TableCell><TableCell>${line.rate.toFixed(2)}</TableCell><TableCell><Input className="w-24" type="number" min="0" step="0.01" value={line.quantity} onChange={event => void updateRunLine(line, 'quantity', event.target.value)} disabled={!isPeriodEditable(period?.status)} /></TableCell><TableCell><Input className="w-24" type="number" min="0" step="0.01" value={line.ot_hours} onChange={event => void updateRunLine(line, 'ot_hours', event.target.value)} disabled={!isPeriodEditable(period?.status) || line.pay_type.trim().toLowerCase() !== 'hourly'} /></TableCell><TableCell>{line.pay_type}</TableCell><TableCell>${(line.rate * line.quantity + line.ot_hours * line.rate * 1.5).toFixed(2)}</TableCell></TableRow>)}</TableBody></Table><Separator className="my-4" /><div className="flex justify-end text-lg font-semibold">Total Gross: ${totalGross.toFixed(2)}</div></div>}
             </CardContent>
@@ -387,6 +397,7 @@ const PayrollDashboard = () => {
             setWorking={setWorking}
             onGenerateRun={generateRun}
             onReloadSetup={loadSetup}
+            onImportsChanged={() => loadRun(period)}
           />
         )}
       </div>

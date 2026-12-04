@@ -1,6 +1,6 @@
 // @ts-ignore -- bun's built-in test runner; types not installed for the app typecheck
 import { describe, expect, it } from 'bun:test';
-import { filterImportedHoursForLine, matchJobToLine, normalizeText, parseTimeCardRows } from './timeCardParser';
+import { filterImportedHoursForLine, lineBelongsToRow, matchJobToLine, normalizeText, parseTimeCardRows, splitNameAndNumber } from './timeCardParser';
 
 describe('parseTimeCardRows', () => {
   it('skips report title rows, breaks grouped employees into per-job rows, and does not double-count total rows', () => {
@@ -52,6 +52,49 @@ describe('parseTimeCardRows', () => {
     expect(parsed.rows).toEqual([
       { raw_name: 'Jane Doe', provider_employee_number: '104', department: 'Fleet', task_label: '', hours: 40, ot_hours: 3.5 },
     ]);
+  });
+
+  it('splits trailing employee numbers off name lines and carries them to job sub-rows', () => {
+    const sheet: unknown[][] = [
+      ['ES&D Services Inc.', '', '', '', '', 'Time Card Summary', '', ''],
+      ['Employee', '', 'Job', '', '', 'Team', '', 'Paid Hrs'],
+      ['Anthony Holloway 10025', '', '', '', '', '', '', 10],
+      ['', '', 'FedEx - Janitorial - FBLA', '', '', 'Northern Janitorial', '', 6],
+      ['', '', 'ES&D Services Inc.: Lawn Care', '', '', 'ESD Lawn Care', '', 4],
+      ['Braxten Fisher', '', '', '', '', '', '', 8],
+      ['', '', 'ES&D Services Inc.: Lawn Care', '', '', 'ESD Lawn Care', '', 8],
+    ];
+
+    const parsed = parseTimeCardRows(sheet);
+    expect(parsed.rows).toEqual([
+      { raw_name: 'Anthony Holloway', provider_employee_number: '10025', department: 'Northern Janitorial', task_label: 'FedEx - Janitorial - FBLA', hours: 6, ot_hours: 0 },
+      { raw_name: 'Anthony Holloway', provider_employee_number: '10025', department: 'ESD Lawn Care', task_label: 'ES&D Services Inc.: Lawn Care', hours: 4, ot_hours: 0 },
+      { raw_name: 'Braxten Fisher', provider_employee_number: '', department: 'ESD Lawn Care', task_label: 'ES&D Services Inc.: Lawn Care', hours: 8, ot_hours: 0 },
+    ]);
+  });
+});
+
+describe('splitNameAndNumber', () => {
+  it('extracts trailing 3-10 digit numbers with optional # or - separator', () => {
+    expect(splitNameAndNumber('Anthony Holloway 10025')).toEqual({ name: 'Anthony Holloway', number: '10025' });
+    expect(splitNameAndNumber('Anthony Holloway #10025')).toEqual({ name: 'Anthony Holloway', number: '10025' });
+    expect(splitNameAndNumber('Anthony Holloway - 10025')).toEqual({ name: 'Anthony Holloway', number: '10025' });
+    expect(splitNameAndNumber('Braxten Fisher')).toEqual({ name: 'Braxten Fisher', number: '' });
+    expect(splitNameAndNumber('John Doe 12')).toEqual({ name: 'John Doe 12', number: '' });
+  });
+});
+
+describe('lineBelongsToRow', () => {
+  const anthonyLine = { id: 'l1', employee_id: 'e-anthony', display_name: 'Anthony Holloway', provider_employee_number: '10025', pay_code_id: 'c1', task_label: 'Janitorial', pay_type: 'Hourly' };
+  const otherLine = { id: 'l2', employee_id: 'e-other', display_name: 'Braxten Fisher', provider_employee_number: '10099', pay_code_id: 'c1', task_label: 'Lawn Care', pay_type: 'Hourly' };
+
+  it('matches by number over name and ignores leading zeros', () => {
+    expect(lineBelongsToRow(anthonyLine, { raw_name: 'Braxten Fisher', provider_employee_number: '010025' })).toBe(true);
+    expect(lineBelongsToRow(otherLine, { raw_name: 'Braxten Fisher', provider_employee_number: '10025' })).toBe(false);
+  });
+
+  it('never falls back to name when an unknown employee number is present', () => {
+    expect(lineBelongsToRow(anthonyLine, { raw_name: 'Anthony Holloway', provider_employee_number: '99999' })).toBe(false);
   });
 });
 

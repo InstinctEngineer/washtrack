@@ -16,6 +16,21 @@ export type ParsedTimeCard = { rows: ParsedHoursRow[]; mismatches: EmployeeTotal
 export const normalizeText = (value: unknown) =>
   String(value ?? '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
 
+/** Normalizes an employee number for matching (trims and strips leading zeros on all-digit IDs). */
+export const normalizeEmployeeNumber = (value: unknown): string => {
+  const trimmed = String(value ?? '').trim();
+  if (!trimmed) return '';
+  return /^\d+$/.test(trimmed) ? trimmed.replace(/^0+(?=\d)/, '') : trimmed.toLowerCase();
+};
+
+/** Splits a trailing 3–10 digit employee number (with optional # or -) off a name cell, e.g. "Anthony Holloway 10025". */
+export const splitNameAndNumber = (text: string): { name: string; number: string } => {
+  const trimmed = text.trim();
+  const match = trimmed.match(/^(.*?)(?:\s*[-\s]\s*#?|\s*#)(\d{3,10})$/);
+  if (!match || !match[1].trim()) return { name: trimmed, number: '' };
+  return { name: match[1].trim(), number: match[2] };
+};
+
 const EMPLOYEE_HEADERS = ['employee', 'employee name', 'name', 'employee full name'];
 const NUMBER_HEADERS = ['employee number', 'employee', 'employee id', 'employee number id', 'id', 'emp', 'emp id'].map(normalizeText);
 const JOB_HEADERS = ['job', 'task', 'task label', 'location', 'job name', 'work type'];
@@ -88,7 +103,8 @@ export const parseTimeCardRows = (rows: unknown[][]): ParsedTimeCard => {
 
     if (name) {
       if (isTotalLabel(name)) { current = null; continue; }
-      const base = { raw_name: name, provider_employee_number: number, department: team, task_label: job, ...readHours(row) };
+      const split = !number ? splitNameAndNumber(name) : { name, number };
+      const base = { raw_name: split.name, provider_employee_number: split.number, department: team, task_label: job, ...readHours(row) };
       if (job) { flatRows.push(base); current = null; continue; }
       current = { summary: base, jobs: [] };
       groups.push(current);
@@ -152,8 +168,11 @@ export type MatchableLine = {
 /** True when a pay line belongs to the employee named/numbered on the imported row. */
 export const lineBelongsToRow = (line: MatchableLine, row: { raw_name: string; provider_employee_number?: string | null; employee_id?: string | null }) => {
   if (row.employee_id && line.employee_id === row.employee_id) return true;
-  const number = (row.provider_employee_number || '').trim();
-  if (number && line.provider_employee_number && line.provider_employee_number.trim() === number) return true;
+  const number = normalizeEmployeeNumber(row.provider_employee_number);
+  if (number) {
+    const lineNumber = normalizeEmployeeNumber(line.provider_employee_number);
+    return Boolean(lineNumber && lineNumber === number);
+  }
   const rowNames = nameVariants(row.raw_name);
   return nameVariants(line.display_name).some(name => rowNames.includes(name));
 };
