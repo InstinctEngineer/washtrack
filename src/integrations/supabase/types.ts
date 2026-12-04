@@ -972,6 +972,42 @@ export type Database = {
           },
         ]
       }
+      payroll_job_aliases: {
+        Row: {
+          created_at: string
+          created_by: string | null
+          id: string
+          job_name: string
+          job_name_normalized: string
+          pay_code_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          created_at?: string
+          created_by?: string | null
+          id?: string
+          job_name: string
+          job_name_normalized: string
+          pay_code_id: string
+        }
+        Update: {
+          created_at?: string
+          created_by?: string | null
+          id?: string
+          job_name?: string
+          job_name_normalized?: string
+          pay_code_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "payroll_job_aliases_pay_code_id_fkey"
+            columns: ["pay_code_id"]
+            isOneToOne: false
+            referencedRelation: "payroll_pay_codes"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       payroll_pay_codes: {
         Row: {
           code: string

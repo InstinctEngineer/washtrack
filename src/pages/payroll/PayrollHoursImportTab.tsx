@@ -1,0 +1,360 @@
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { format } from 'date-fns';
+import { AlertTriangle, Loader2, Plus, RefreshCw, Trash2, Upload } from 'lucide-react';
+import * as XLSX from 'xlsx';
+import { toast } from 'sonner';
+import { useAuth } from '@/contexts/AuthContext';
+import { logAction } from '@/lib/activityLogger';
+import { isPeriodEditable } from '@/lib/payrollPeriod';
+import { EmployeeTotalCheck, JobMatchContext, lineBelongsToRow, matchJobToLine, nameVariants, normalizeText, ParsedHoursRow, parseTimeCardRows } from '@/lib/timeCardParser';
+import { usePayCodes, payCodeLabel } from '@/hooks/usePayCodes';
+import { supabase } from '@/integrations/supabase/client';
+import { Button } from '@/components/ui/button';
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { Checkbox } from '@/components/ui/checkbox';
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import { Input } from '@/components/ui/input';
+import { Label } from '@/components/ui/label';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
+
+type Employee = { id: string; name: string; employee_id: string | null };
+type PayLine = { id: string; employee_id: string | null; display_name: string; provider_employee_number: string | null; pay_code_id: string; department: string; task_label: string; rate: number; pay_type: string; effective_date: string; end_date: string | null; is_active: boolean; sort_order: number; pay_code?: { id: string; code: string; department: string; default_pay_type: string } | null };
+type Period = { id: string; period_start: string; period_end: string; check_date: string | null; status: string };
+type WorkType = { id: string; name: string };
+type JobAlias = { id: string; job_name: string; job_name_normalized: string; pay_code_id: string };
+type ImportedRow = { id: string; employee_id: string | null; employee_line_id: string | null; raw_name: string; provider_employee_number: string | null; department: string | null; task_label: string | null; hours: number; ot_hours: number };
+type PreviewRow = ParsedHoursRow & { employee_id: string | null; employee_line_id: string | null; matched_label: string | null };
+
+type Props = {
+  period: Period | null;
+  openPeriods: Period[];
+  onSelectPeriod: (period: Period) => void | Promise<void>;
+  employees: Employee[];
+  payLines: PayLine[];
+  workTypes: WorkType[];
+  workTypeCodes: Record<string, string>;
+  working: boolean;
+  setWorking: (working: boolean) => void;
+  onGenerateRun: () => Promise<void>;
+  onReloadSetup: () => Promise<void>;
+};
+
+export default function PayrollHoursImportTab({ period, openPeriods, onSelectPeriod, employees, payLines, workTypes, workTypeCodes, working, setWorking, onGenerateRun, onReloadSetup }: Props) {
+  const { user } = useAuth();
+  const { payCodes, activePayCodes, payCodeById } = usePayCodes();
+  const [hoursFile, setHoursFile] = useState<File | null>(null);
+  const [aliases, setAliases] = useState<JobAlias[]>([]);
+  const [importedRows, setImportedRows] = useState<ImportedRow[]>([]);
+  const [preview, setPreview] = useState<{ rows: PreviewRow[]; mismatches: EmployeeTotalCheck[]; filename: string } | null>(null);
+  const [rememberMapping, setRememberMapping] = useState(true);
+  const [needsRegenerate, setNeedsRegenerate] = useState(false);
+  const [addTarget, setAddTarget] = useState<ImportedRow | null>(null);
+  const [addForm, setAddForm] = useState({ employee_id: '', pay_code_id: '', department: '', task_label: '', rate: '0', pay_type: 'Hourly' });
+
+  const editable = isPeriodEditable(period?.status);
+
+  const loadAliases = useCallback(async () => {
+    const { data, error } = await supabase.from('payroll_job_aliases').select('id, job_name, job_name_normalized, pay_code_id').order('job_name');
+    if (!error) setAliases((data || []) as JobAlias[]);
+  }, []);
+
+  const loadImports = useCallback(async (periodId: string | undefined) => {
+    if (!periodId) { setImportedRows([]); return; }
+    const { data, error } = await supabase.from('payroll_hours_imports').select('id, employee_id, employee_line_id, raw_name, provider_employee_number, department, task_label, hours, ot_hours').eq('period_id', periodId).order('raw_name').order('task_label');
+    if (!error) setImportedRows((data || []) as ImportedRow[]);
+  }, []);
+
+  useEffect(() => { void loadAliases(); }, [loadAliases]);
+  useEffect(() => { setNeedsRegenerate(false); void loadImports(period?.id); }, [period?.id, loadImports]);
+
+  const matchContext = useMemo<JobMatchContext>(() => {
+    const aliasMap = new Map(aliases.map(item => [item.job_name_normalized, item.pay_code_id]));
+    const wtByCode = new Map<string, string[]>();
+    for (const wt of workTypes) {
+      const codeId = workTypeCodes[wt.id];
+      if (!codeId) continue;
+      wtByCode.set(codeId, [...(wtByCode.get(codeId) || []), normalizeText(wt.name)]);
+    }
+    const descByCode = new Map(payCodes.filter(code => code.description).map(code => [code.id, normalizeText(code.description)]));
+    return { aliases: aliasMap, workTypeNamesByCode: wtByCode, descriptionByCode: descByCode };
+  }, [aliases, workTypes, workTypeCodes, payCodes]);
+
+  const resolveEmployeeId = (rawName: string, lines: PayLine[]) => {
+    if (lines[0]?.employee_id) return lines[0].employee_id;
+    const variants = nameVariants(rawName);
+    return employees.find(emp => nameVariants(emp.name).some(name => variants.includes(name)))?.id ?? null;
+  };
+
+  const preparePreview = async () => {
+    if (!hoursFile || !period) { toast.error('Choose a file and pay period first'); return; }
+    if (!editable) { toast.error('This week is completed. Reopen it to import hours.'); return; }
+    setWorking(true);
+    try {
+      const workbook = XLSX.read(await hoursFile.arrayBuffer(), { type: 'array' });
+      const firstSheet = workbook.Sheets[workbook.SheetNames[0]];
+      const rawRows = XLSX.utils.sheet_to_json<unknown[]>(firstSheet, { header: 1, defval: '' });
+      const parsed = parseTimeCardRows(rawRows);
+      if (parsed.rows.length === 0) { toast.error('No employee rows were found in that file'); return; }
+      const rows: PreviewRow[] = parsed.rows.map(row => {
+        const empLines = payLines.filter(line => lineBelongsToRow(line, row));
+        const employee_id = resolveEmployeeId(row.raw_name, empLines);
+        const lineId = row.task_label ? matchJobToLine(row.task_label, empLines, matchContext) : null;
+        const matched = lineId ? empLines.find(line => line.id === lineId) : undefined;
+        const matched_label = matched ? `${matched.pay_code?.code || ''} · ${matched.task_label}` : null;
+        return { ...row, employee_id, employee_line_id: lineId, matched_label };
+      });
+      setPreview({ rows, mismatches: parsed.mismatches, filename: hoursFile.name });
+    } catch (error) {
+      console.error('Hours preview failed:', error);
+      toast.error('Could not read that hours file');
+    } finally {
+      setWorking(false);
+    }
+  };
+
+  const confirmImport = async () => {
+    if (!preview || !period || !editable) return;
+    setWorking(true);
+    try {
+      const { error } = await supabase.from('payroll_hours_imports').delete().eq('period_id', period.id);
+      if (error) throw error;
+      const payload = preview.rows.map(row => ({
+        period_id: period.id, employee_id: row.employee_id, employee_line_id: row.employee_line_id,
+        raw_name: row.raw_name, provider_employee_number: row.provider_employee_number || null,
+        department: row.department || null, task_label: row.task_label || null,
+        hours: row.hours, ot_hours: row.ot_hours, source_filename: preview.filename, imported_by: user?.id ?? null,
+      }));
+      const { error: insertError } = await supabase.from('payroll_hours_imports').insert(payload);
+      if (insertError) throw insertError;
+      const unmatched = preview.rows.filter(row => row.task_label && !row.employee_line_id).length;
+      setPreview(null);
+      await loadImports(period.id);
+      toast.success(unmatched > 0 ? `Imported ${payload.length} rows (${unmatched} unmatched job${unmatched === 1 ? '' : 's'} below)` : `Imported ${payload.length} hour rows`);
+      await onGenerateRun();
+    } catch (error) {
+      console.error('Hours import failed:', error);
+      toast.error('Could not import hours file');
+    } finally {
+      setWorking(false);
+    }
+  };
+
+  const saveAliasIfWanted = async (jobName: string | null, payCodeId: string) => {
+    const clean = (jobName || '').trim();
+    const normalized = normalizeText(clean);
+    if (!rememberMapping || !normalized) return;
+    const { error } = await supabase.from('payroll_job_aliases').upsert({ job_name: clean, job_name_normalized: normalized, pay_code_id: payCodeId, created_by: user?.id ?? null }, { onConflict: 'job_name_normalized' });
+    if (error) toast.error('Assigned the hours, but could not save the job mapping');
+    else await loadAliases();
+  };
+
+  const assignRowToLine = async (row: ImportedRow, line: PayLine) => {
+    if (!period || !editable) return;
+    setWorking(true);
+    const { error } = await supabase.from('payroll_hours_imports').update({ employee_line_id: line.id, employee_id: line.employee_id ?? row.employee_id }).eq('id', row.id);
+    if (error) { setWorking(false); toast.error('Could not assign that job'); return; }
+    await saveAliasIfWanted(row.task_label, line.pay_code_id);
+    logAction('payroll_job_mapped', row.id, { period_id: period.id, raw_name: row.raw_name, job: row.task_label, pay_code_id: line.pay_code_id, employee_line_id: line.id, remembered: rememberMapping });
+    await loadImports(period.id);
+    setNeedsRegenerate(true);
+    setWorking(false);
+    toast.success(`Assigned "${row.task_label}" to ${line.pay_code?.code || ''} · ${line.task_label}`);
+  };
+
+  const openAddLine = (row: ImportedRow) => {
+    const empLines = payLines.filter(line => lineBelongsToRow(line, row));
+    const empId = row.employee_id || resolveEmployeeId(row.raw_name, empLines) || '';
+    setAddForm({ employee_id: empId, pay_code_id: '', department: row.department || '', task_label: row.task_label || '', rate: '0', pay_type: 'Hourly' });
+    setAddTarget(row);
+  };
+
+  const saveNewPayLineAndAssign = async () => {
+    if (!addTarget || !period || !editable) return;
+    if (!addForm.employee_id || !addForm.pay_code_id || !addForm.department.trim() || !addForm.task_label.trim()) {
+      toast.error('Complete employee, E code, department, and task');
+      return;
+    }
+    const employee = employees.find(item => item.id === addForm.employee_id);
+    const code = payCodeById[addForm.pay_code_id];
+    if (!employee || !code) return;
+    setWorking(true);
+    const { data, error } = await supabase.from('payroll_employee_lines').insert({
+      employee_id: employee.id, display_name: employee.name, provider_employee_number: addTarget.provider_employee_number || null,
+      pay_code_id: code.id, department: addForm.department.trim(), task_label: addForm.task_label.trim(),
+      rate: Math.max(0, Number(addForm.rate) || 0), pay_type: addForm.pay_type, effective_date: format(new Date(), 'yyyy-MM-dd'),
+    }).select('*, pay_code:payroll_pay_codes(id, code, department, default_pay_type)').single();
+    if (error || !data) { setWorking(false); toast.error('Could not create pay line'); return; }
+    setAddTarget(null);
+    await onReloadSetup();
+    await assignRowToLine(addTarget, data as PayLine);
+  };
+
+  const removeAlias = async (alias: JobAlias) => {
+    setWorking(true);
+    const { error } = await supabase.from('payroll_job_aliases').delete().eq('id', alias.id);
+    setWorking(false);
+    if (error) toast.error('Could not remove saved mapping');
+    else { setAliases(current => current.filter(item => item.id !== alias.id)); toast.success(`Removed mapping for "${alias.job_name}"`); }
+  };
+
+  const unmatchedRows = useMemo(() => importedRows.filter(row => !row.employee_line_id && (row.task_label || '').trim() !== ''), [importedRows]);
+  const previewUnmatchedCount = useMemo(() => preview ? preview.rows.filter(row => row.task_label && !row.employee_line_id).length : 0, [preview]);
+
+  return (
+    <div className="space-y-6">
+      <Card>
+        <CardHeader><CardTitle className="flex items-center gap-2 text-lg"><Upload className="h-5 w-5" />Import Hours</CardTitle><CardDescription>Upload a Time Card Summary export (broken down by job) or a flat CSV/Excel hours file.</CardDescription></CardHeader>
+        <CardContent className="space-y-4">
+          <div className="max-w-md space-y-2">
+            <Label htmlFor="hours-week">Payroll week</Label>
+            <Select value={period && editable ? period.id : ''} disabled={working} onValueChange={id => { const selected = openPeriods.find(item => item.id === id); if (selected) void onSelectPeriod(selected); }}>
+              <SelectTrigger id="hours-week"><SelectValue placeholder="Select an open payroll week" /></SelectTrigger>
+              <SelectContent>{openPeriods.map(item => <SelectItem key={item.id} value={item.id}>{item.period_start} – {item.period_end} · {item.status}</SelectItem>)}</SelectContent>
+            </Select>
+            {!period && <p className="text-sm text-muted-foreground">Select an open week before uploading hours.{openPeriods.length === 0 && ' Create one in Weekly Run first.'}</p>}
+            {period && !editable && <p className="text-sm text-muted-foreground">This week is completed. Reopen it in Weekly Run or pick an open week before uploading hours.</p>}
+          </div>
+          <div className="rounded-md border border-dashed p-8 text-center">
+            <Input aria-label="Hours file" type="file" accept=".csv,.xlsx,.xls" disabled={working} onInput={event => setHoursFile(event.currentTarget.files?.[0] || null)} onChange={event => setHoursFile(event.currentTarget.files?.[0] || null)} />
+            <p className="mt-2 text-sm text-muted-foreground">{hoursFile ? hoursFile.name : 'Choose a CSV or Excel file'}</p>
+          </div>
+          <Button onClick={() => void preparePreview()} disabled={working || !hoursFile || !period || !editable}>{working ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Upload className="mr-2 h-4 w-4" />}{working ? 'Reading file…' : `Upload Hours for ${period ? `${period.period_start} – ${period.period_end}` : 'selected week'}`}</Button>
+        </CardContent>
+      </Card>
+
+      {needsRegenerate && period && editable && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-sm">
+          <span>Job assignments changed. Run <strong>Generate Run</strong> to pull these hours into the payroll lines.</span>
+          <Button size="sm" disabled={working} onClick={async () => { await onGenerateRun(); setNeedsRegenerate(false); }}><RefreshCw className="mr-2 h-4 w-4" />Generate Run</Button>
+        </div>
+      )}
+
+      {period && unmatchedRows.length > 0 && (
+        <Card>
+          <CardHeader>
+            <CardTitle className="flex flex-wrap items-center justify-between gap-2 text-lg">
+              <span>Unmatched jobs · {unmatchedRows.length}</span>
+              {editable && (
+                <label className="flex cursor-pointer items-center gap-2 text-sm font-normal">
+                  <Checkbox checked={rememberMapping} onCheckedChange={checked => setRememberMapping(checked === true)} />
+                  Remember for future imports
+                </label>
+              )}
+            </CardTitle>
+            <CardDescription>{editable ? 'Pick the employee pay line for each unmatched job, or add a pay line on the spot.' : 'This week is completed. Reopen it in Weekly Run to assign unmatched jobs.'}</CardDescription>
+          </CardHeader>
+          <CardContent>
+            <div className="overflow-auto">
+              <Table className="min-w-[760px]">
+                <TableHeader><TableRow><TableHead>Employee</TableHead><TableHead>Job</TableHead><TableHead>Team</TableHead><TableHead>Hours</TableHead><TableHead>Assign to pay line</TableHead></TableRow></TableHeader>
+                <TableBody>
+                  {unmatchedRows.map(row => {
+                    const empLines = payLines.filter(line => lineBelongsToRow(line, row));
+                    return (
+                      <TableRow key={row.id}>
+                        <TableCell>{row.raw_name}</TableCell>
+                        <TableCell className="font-medium">{row.task_label}</TableCell>
+                        <TableCell>{row.department || '—'}</TableCell>
+                        <TableCell>{row.hours}{row.ot_hours > 0 ? ` (+${row.ot_hours} OT)` : ''}</TableCell>
+                        <TableCell>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <select aria-label={`Assign ${row.raw_name} ${row.task_label}`} className="h-9 w-64 rounded-md border bg-background px-2 text-sm" disabled={!editable || working} defaultValue="" onChange={event => { const line = empLines.find(item => item.id === event.target.value); if (line) void assignRowToLine(row, line); }}>
+                              <option value="">{empLines.length ? 'Choose pay line…' : 'No pay lines for employee'}</option>
+                              {empLines.map(line => <option key={line.id} value={line.id}>{line.pay_code?.code || ''} · {line.task_label} ({line.pay_type})</option>)}
+                            </select>
+                            <Button size="sm" variant="outline" disabled={!editable || working} onClick={() => openAddLine(row)}><Plus className="mr-1 h-3.5 w-3.5" />Add pay line</Button>
+                          </div>
+                        </TableCell>
+                      </TableRow>
+                    );
+                  })}
+                </TableBody>
+              </Table>
+            </div>
+          </CardContent>
+        </Card>
+      )}
+
+      <Card>
+        <CardHeader><CardTitle className="text-lg">Saved job mappings · {aliases.length}</CardTitle><CardDescription>Timekeeping job names automatically matched to an E code on future imports.</CardDescription></CardHeader>
+        <CardContent>
+          {aliases.length === 0 ? <p className="text-sm text-muted-foreground">No saved job mappings yet. Assigning an unmatched job with "Remember for future imports" checked adds it here.</p> : (
+            <div className="overflow-auto">
+              <Table className="min-w-[520px]">
+                <TableHeader><TableRow><TableHead>Job name</TableHead><TableHead>E code</TableHead><TableHead /></TableRow></TableHeader>
+                <TableBody>
+                  {aliases.map(alias => {
+                    const code = payCodeById[alias.pay_code_id];
+                    return (
+                      <TableRow key={alias.id}>
+                        <TableCell className="font-medium">{alias.job_name}</TableCell>
+                        <TableCell>{code ? payCodeLabel(code) : alias.pay_code_id}</TableCell>
+                        <TableCell className="text-right"><Button size="sm" variant="ghost" disabled={working} onClick={() => void removeAlias(alias)}><Trash2 className="h-4 w-4" /></Button></TableCell>
+                      </TableRow>
+                    );
+                  })}
+                </TableBody>
+              </Table>
+            </div>
+          )}
+        </CardContent>
+      </Card>
+
+      <Dialog open={!!preview} onOpenChange={open => { if (!open && !working) setPreview(null); }}>
+        <DialogContent className="max-h-[90vh] max-w-4xl overflow-y-auto">
+          <DialogHeader>
+            <DialogTitle>Preview hours import</DialogTitle>
+            <DialogDescription>{preview ? `${preview.filename} · ${preview.rows.length} row${preview.rows.length === 1 ? '' : 's'} · ${preview.rows.length - previewUnmatchedCount} matched · ${previewUnmatchedCount} unmatched` : ''}</DialogDescription>
+          </DialogHeader>
+          {preview && preview.mismatches.length > 0 && (
+            <div className="space-y-1 rounded-md border border-amber-500/40 bg-amber-500/10 p-3 text-sm">
+              <p className="flex items-center gap-2 font-medium"><AlertTriangle className="h-4 w-4" />Job hours do not match the employee total row:</p>
+              {preview.mismatches.map(item => <p key={item.raw_name}>{item.raw_name}: jobs add up to {item.job_hours} hrs vs total row {item.total_hours} hrs</p>)}
+            </div>
+          )}
+          {preview && (
+            <div className="overflow-auto">
+              <Table className="min-w-[640px]">
+                <TableHeader><TableRow><TableHead>Employee</TableHead><TableHead>Job</TableHead><TableHead>Team</TableHead><TableHead>Hours</TableHead><TableHead>Match</TableHead></TableRow></TableHeader>
+                <TableBody>
+                  {preview.rows.map((row, index) => (
+                    <TableRow key={`${row.raw_name}-${row.task_label}-${index}`}>
+                      <TableCell>{row.raw_name}</TableCell>
+                      <TableCell>{row.task_label || '—'}</TableCell>
+                      <TableCell>{row.department || '—'}</TableCell>
+                      <TableCell>{row.hours}{row.ot_hours > 0 ? ` (+${row.ot_hours} OT)` : ''}</TableCell>
+                      <TableCell>{row.matched_label ? <span className="text-sm">{row.matched_label}</span> : row.task_label ? <span className="rounded-full bg-destructive/10 px-2 py-0.5 text-xs font-medium text-destructive">Unmatched</span> : <span className="text-xs text-muted-foreground">Employee total</span>}</TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            </div>
+          )}
+          <DialogFooter>
+            <Button variant="outline" disabled={working} onClick={() => setPreview(null)}>Cancel</Button>
+            <Button disabled={working} onClick={() => void confirmImport()}>{working ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : null}Confirm & Import</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={!!addTarget} onOpenChange={open => { if (!open && !working) setAddTarget(null); }}>
+        <DialogContent className="max-h-[90vh] overflow-y-auto">
+          <DialogHeader><DialogTitle>Add pay line for "{addTarget?.task_label}"</DialogTitle><DialogDescription>Creates a recurring pay line and assigns these imported hours to it.</DialogDescription></DialogHeader>
+          <div className="grid gap-3 sm:grid-cols-2">
+            <div className="space-y-1 sm:col-span-2"><Label>Employee</Label><select className="h-10 w-full rounded-md border bg-background px-3 text-sm" value={addForm.employee_id} onChange={event => setAddForm({ ...addForm, employee_id: event.target.value })}><option value="">Choose employee</option>{employees.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</select></div>
+            <div className="space-y-1 sm:col-span-2"><Label>E code</Label><select className="h-10 w-full rounded-md border bg-background px-3 text-sm" value={addForm.pay_code_id} onChange={event => { const code = payCodeById[event.target.value]; setAddForm({ ...addForm, pay_code_id: event.target.value, department: code?.department || addForm.department, pay_type: code?.default_pay_type || addForm.pay_type }); }}><option value="">Choose E code</option>{activePayCodes.map(code => <option key={code.id} value={code.id}>{payCodeLabel(code)}</option>)}</select></div>
+            <div className="space-y-1"><Label>Department</Label><Input value={addForm.department} onChange={event => setAddForm({ ...addForm, department: event.target.value })} /></div>
+            <div className="space-y-1"><Label>Task / job label</Label><Input value={addForm.task_label} onChange={event => setAddForm({ ...addForm, task_label: event.target.value })} /></div>
+            <div className="space-y-1"><Label>Rate</Label><Input type="number" min="0" step="0.01" value={addForm.rate} onChange={event => setAddForm({ ...addForm, rate: event.target.value })} /></div>
+            <div className="space-y-1"><Label>Type</Label><select className="h-10 w-full rounded-md border bg-background px-3 text-sm" value={addForm.pay_type} onChange={event => setAddForm({ ...addForm, pay_type: event.target.value })}>{['Hourly', 'Unit', 'Salary'].map(option => <option key={option}>{option}</option>)}</select></div>
+          </div>
+          <DialogFooter>
+            <Button variant="outline" disabled={working} onClick={() => setAddTarget(null)}>Cancel</Button>
+            <Button disabled={working} onClick={() => void saveNewPayLineAndAssign()}>Save & Assign</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </div>
+  );
+}

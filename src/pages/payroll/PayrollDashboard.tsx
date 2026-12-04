@@ -1,19 +1,18 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { addDays, format, startOfWeek } from 'date-fns';
-import { CalendarRange, CheckCircle2, Download, Loader2, Lock, Plus, RefreshCw, Search, Unlock, Upload, Wallet } from 'lucide-react';
+import { CalendarRange, CheckCircle2, Download, Loader2, Lock, Plus, RefreshCw, Search, Unlock, Wallet } from 'lucide-react';
 import { resolveWeekEnd } from '@/lib/weekEnd';
 import { logAction } from '@/lib/activityLogger';
 import { useAuth } from '@/contexts/AuthContext';
 import { isPeriodEditable, visiblePayrollPeriods } from '@/lib/payrollPeriod';
 import { aggregateWorkLogTotals, resolveLineQuantity, WorkLogForPayroll } from '@/lib/payrollTotals';
-import * as XLSX from 'xlsx';
+import { filterImportedHoursForLine, ImportedHoursRecord } from '@/lib/timeCardParser';
 import { toast } from 'sonner';
 import { Layout } from '@/components/Layout';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Separator } from '@/components/ui/separator';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { supabase } from '@/integrations/supabase/client';
@@ -21,6 +20,7 @@ import { buildPayrollWorkbook, downloadPayrollWorkbook, PayrollExportLine } from
 import PayrollProductionReport from './PayrollProductionReport';
 import PayrollRateSheet from './PayrollRateSheet';
 import PayrollPayCodes from './PayrollPayCodes';
+import PayrollHoursImportTab from './PayrollHoursImportTab';
 import { usePayCodes, payCodeLabel } from '@/hooks/usePayCodes';
 
 type Employee = { id: string; name: string; employee_id: string | null };
@@ -49,25 +49,6 @@ const asDateInput = (date: Date) => format(date, 'yyyy-MM-dd');
 const mondayOf = (date: Date) => startOfWeek(date, { weekStartsOn: 1 });
 const emptyLine = { employee_id: '', pay_code_id: '', department: '', task_label: '', provider_employee_number: '', rate: '0', pay_type: 'Unit', effective_date: asDateInput(new Date()) };
 
-
-const parseHoursFile = async (file: File) => {
-  const workbook = XLSX.read(await file.arrayBuffer(), { type: 'array' });
-  const firstSheet = workbook.Sheets[workbook.SheetNames[0]];
-  const rows = XLSX.utils.sheet_to_json<Record<string, unknown>>(firstSheet, { defval: '' });
-  const value = (row: Record<string, unknown>, names: string[]) => {
-    const key = Object.keys(row).find(candidate => names.includes(candidate.trim().toLowerCase()));
-    return key ? String(row[key] ?? '').trim() : '';
-  };
-  return rows.map(row => ({
-    raw_name: value(row, ['name', 'employee', 'employee name', 'employee_name']),
-    provider_employee_number: value(row, ['employee number', 'employee #', 'employee id', 'employee number/id', 'id']),
-    department: value(row, ['department', 'dept']),
-    task_label: value(row, ['task', 'task label', 'job', 'location']),
-    hours: Number(value(row, ['hours', 'regular hours', 'hrs', 'regular hrs'])) || 0,
-    ot_hours: Number(value(row, ['ot hours', 'overtime hours', 'ot', 'e02 ot hours'])) || 0,
-  })).filter(row => row.raw_name || row.provider_employee_number);
-};
-
 const PayrollDashboard = () => {
   const { user } = useAuth();
   const [activeTab, setActiveTab] = useState<'run' | 'production' | 'lines' | 'codes' | 'ecodes' | 'hours'>('run');
@@ -83,7 +64,6 @@ const PayrollDashboard = () => {
   const [working, setWorking] = useState(false);
   const [showPayLineForm, setShowPayLineForm] = useState(false);
   const [newLine, setNewLine] = useState(emptyLine);
-  const [hoursFile, setHoursFile] = useState<File | null>(null);
   const { payCodes, activePayCodes, payCodeById } = usePayCodes();
   const [codeSearch, setCodeSearch] = useState('');
   const [codeFilter, setCodeFilter] = useState<'all' | 'mapped' | 'unmapped'>('all');
@@ -182,15 +162,15 @@ const PayrollDashboard = () => {
     const [workLogsResult, mapsResult, hoursResult] = await Promise.all([
       supabase.from('work_logs').select('employee_id, quantity, work_item:work_items(rate_config:rate_configs(work_type_id)), direct_rc:rate_configs(work_type_id)').gte('work_date', period.period_start).lte('work_date', period.period_end),
       supabase.from('payroll_work_type_map').select('work_type_id, pay_code_id').is('location_id', null),
-      supabase.from('payroll_hours_imports').select('employee_id, employee_line_id, provider_employee_number, raw_name, hours, ot_hours').eq('period_id', period.id),
+      supabase.from('payroll_hours_imports').select('employee_id, employee_line_id, provider_employee_number, raw_name, task_label, hours, ot_hours').eq('period_id', period.id),
     ]);
     if (workLogsResult.error || mapsResult.error || hoursResult.error) { setWorking(false); toast.error('Could not read payroll source data'); return; }
 
     const codeByWorkType = new Map(((mapsResult.data || []) as Array<{ work_type_id: string; pay_code_id: string }>).map(item => [item.work_type_id, item.pay_code_id]));
     const unitTotals = aggregateWorkLogTotals((workLogsResult.data || []) as WorkLogForPayroll[], codeByWorkType);
-    const importedHours = (hoursResult.data || []) as Array<{ employee_id: string | null; employee_line_id: string | null; provider_employee_number: string | null; raw_name: string; hours: number; ot_hours: number }>;
+    const importedHours = (hoursResult.data || []) as ImportedHoursRecord[];
     const rows = activeLines.map(line => {
-      const hours = importedHours.filter(item => item.employee_line_id === line.id || (item.employee_id && item.employee_id === line.employee_id) || (item.provider_employee_number && item.provider_employee_number === line.provider_employee_number) || item.raw_name.trim().toLowerCase() === line.display_name.trim().toLowerCase());
+      const hours = filterImportedHoursForLine(line, importedHours);
       const isHourly = line.pay_type.trim().toLowerCase() === 'hourly';
       const loggedTotal = unitTotals.get(`${line.employee_id}|${line.pay_code_id}`) || 0;
       const importedHoursTotal = hours.reduce((sum, item) => sum + Number(item.hours || 0), 0);
@@ -235,28 +215,6 @@ const PayrollDashboard = () => {
     if (error) { toast.error('Could not save pay line'); return; }
     setNewLine(emptyLine); setShowPayLineForm(false); await loadSetup(); toast.success('Pay line added');
   };
-
-  const importHours = async () => {
-    if (!hoursFile || !period) { toast.error('Choose a file and pay period first'); return; }
-    if (!isPeriodEditable(period.status)) { toast.error('This week is completed. Reopen it to import hours.'); return; }
-    setWorking(true);
-    try {
-      const parsedRows = await parseHoursFile(hoursFile);
-      if (parsedRows.length === 0) { toast.error('No employee rows were found in that file'); return; }
-      const { error } = await supabase.from('payroll_hours_imports').delete().eq('period_id', period.id);
-      if (error) throw error;
-      const { error: insertError } = await supabase.from('payroll_hours_imports').insert(parsedRows.map(row => ({ ...row, period_id: period.id, source_filename: hoursFile.name })));
-      if (insertError) throw insertError;
-      toast.success(`Imported ${parsedRows.length} hour rows`);
-      await generateRun();
-    } catch (error) {
-      console.error('Hours import failed:', error);
-      toast.error('Could not import hours file');
-    } finally {
-      setWorking(false);
-    }
-  };
-
 
   const setWorkTypeCode = async (workTypeId: string, payCodeId: string) => {
     const previous = workTypeCodes[workTypeId] || '';
@@ -416,26 +374,21 @@ const PayrollDashboard = () => {
 
         {activeTab === 'ecodes' && <PayrollPayCodes />}
 
-        {activeTab === 'hours' && <Card>
-          <CardHeader><CardTitle className="flex items-center gap-2 text-lg"><Upload className="h-5 w-5" />Import Hours</CardTitle><CardDescription>Upload the weekly CSV or Excel file from the outside timekeeping system. The final step will map its columns into hours and overtime.</CardDescription></CardHeader>
-          <CardContent className="space-y-4">
-            <div className="max-w-md space-y-2">
-              <Label htmlFor="hours-week">Payroll week</Label>
-              <Select value={period && isPeriodEditable(period.status) ? period.id : ''} disabled={working} onValueChange={id => { const selected = openPeriods.find(item => item.id === id); if (selected) void selectPeriod(selected); }}>
-                <SelectTrigger id="hours-week"><SelectValue placeholder="Select an open payroll week" /></SelectTrigger>
-                <SelectContent>{openPeriods.map(item => <SelectItem key={item.id} value={item.id}>{item.period_start} – {item.period_end} · {item.status}</SelectItem>)}</SelectContent>
-              </Select>
-              {!period && <p className="text-sm text-muted-foreground">Select an open week before uploading hours.{openPeriods.length === 0 && ' Create one in Weekly Run first.'}</p>}
-              {period && !isPeriodEditable(period.status) && <p className="text-sm text-muted-foreground">This week is completed. Reopen it in Weekly Run or pick an open week before uploading hours.</p>}
-            </div>
-            <div className="rounded-md border border-dashed p-8 text-center">
-              <Input aria-label="Hours file" type="file" accept=".csv,.xlsx,.xls" disabled={working} onInput={event => setHoursFile(event.currentTarget.files?.[0] || null)} onChange={event => setHoursFile(event.currentTarget.files?.[0] || null)} />
-              <p className="mt-2 text-sm text-muted-foreground">{hoursFile ? hoursFile.name : 'Choose a CSV or Excel file'}</p>
-            </div>
-            <Button onClick={() => void importHours()} disabled={working || !hoursFile || !period || !isPeriodEditable(period.status)}>{working ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Upload className="mr-2 h-4 w-4" />}{working ? 'Importing hours…' : `Upload Hours for ${period ? `${period.period_start} – ${period.period_end}` : 'selected week'}`}</Button>
-            <p className="text-sm text-muted-foreground">Required mapping: employee name or employee number, regular hours, and optional E02 overtime hours.</p>
-          </CardContent>
-        </Card>}
+        {activeTab === 'hours' && (
+          <PayrollHoursImportTab
+            period={period}
+            openPeriods={openPeriods}
+            onSelectPeriod={selectPeriod}
+            employees={employees}
+            payLines={payLines}
+            workTypes={workTypes}
+            workTypeCodes={workTypeCodes}
+            working={working}
+            setWorking={setWorking}
+            onGenerateRun={generateRun}
+            onReloadSetup={loadSetup}
+          />
+        )}
       </div>
     </Layout>
   );
