@@ -1,25 +1,30 @@
-# Auto-add unmatched import jobs to a payroll-only job list
+# Auto-create work types for unmatched import jobs (one shared work type table)
 
 ## Goal
-When an hours import has a job name that doesn't match anything, it gets added automatically to a **payroll-only job list**. Finance then sets the E-code on it. The import flags still show what needs an E-code. **The invoicing work types aren't changed at all.**
+When an hours import has a job name that doesn't match any existing work type, the import creates a new work type with that name. The work type table stays the single shared list for invoicing and payroll. Finance then sets the E-code on the Work Type Codes sheet. Import flags show what still needs an E-code.
 
-## Why not the invoicing work types
-Work types are shared with invoicing, rates, the employee app and reports. Adding timekeeping job names there would fill those lists with entries that have no rates. So the new jobs go in the existing payroll "Saved job mappings" list. Today that list only accepts jobs that already have an E-code. With this change, it can also hold jobs that don't have one yet.
+## Effect on invoicing
+- Invoices and wash logging run through rate setups (client + location + work type + rate). A new work type has no rate setup, so nobody can log washes against it or invoice it until someone adds a rate on purpose. Invoice totals and exports don't change.
+- The only side effect is clutter: the new names appear in work type pickers and filters (Work Types page, Work Items/Rate Card pickers, Edit Service, report filters, Finance This Week filter).
+- The mobile app reads from this same database, so I can't confirm from here whether it lists work types that have no rate. It most likely uses rate setups, the same way the web app does.
 
 ## How it works
-1. **On Confirm import:** every job name that doesn't match a saved mapping or one of the employee's pay lines is added to the job list once, with no E-code. Matching ignores capital letters and extra spaces.
-2. **Flags:**
-   - **"New job – needs E-code"** (amber): the job was added by this import.
-   - **"Needs E-code"**: the job was already in the list but still has no E-code.
-   - Unknown employee #, Matched by name and Employee total stay as they are.
-   - The preview summary says: "X new jobs will be added to the job list".
-3. **Mapping:** the job list (renamed "Payroll jobs") gets a "Needs E-code" filter and an E-code picker on each row. Once you set an E-code, it applies to hours you already imported and to future imports, with no re-upload.
-4. **Completing the week** stays blocked while any imported hours still have no E-code.
+1. **On Confirm import:** each job name is matched to an existing work type, ignoring capital letters and extra spaces. If there's no match, an hourly work type is created, once per name.
+2. **Resolving the E-code:** saved job mapping → the work type's E-code → the employee's pay line.
+3. **Flags:**
+   - **"New work type – needs E-code"**: the import created this work type.
+   - **"Needs E-code"**: the work type already existed but has no E-code yet.
+   - Other flags stay as they are.
+   - The preview summary says: "X new work types will be created".
+4. **After mapping:** once a work type gets an E-code, hours already imported pick it up automatically. The Unmatched jobs panel links to the Work Type Codes sheet, filtered to "Needs E-code".
+5. **Completing the week** stays blocked while any hours have no E-code.
 
 ## Technical details
-- Migration: make `payroll_job_aliases.pay_code_id` nullable (comment: null = job awaiting E-code). This loosens a rule and doesn't remove data. RLS (Finance+) stays the same.
-- Import: batch upsert new job names on `job_name_normalized` (ignore conflicts) before inserting `payroll_hours_imports`.
-- Matching: aliases with a null pay code are treated as "needs E-code", never as a match. Pay-line totals ignore them, so hours stay at 0 until mapped.
-- Re-resolve imported rows when an alias's E-code is set.
-- Unit tests: a new job is created once per name; a null-code job stays flagged; a mapped job resolves; existing matches are unchanged.
-- No changes to `work_types`, `rate_configs` or any invoicing code.
+- Insert into `work_types` (`rate_type 'hourly'`, `is_active true`, `is_service false`) after a case-insensitive duplicate check, in a batch before inserting `payroll_hours_imports`.
+- Extend the matching helper: job name → work_type_id → `payroll_work_type_map.pay_code_id` → the employee's pay line with that code. Unit tests: existing work type matched, new work type created once per name, unmapped work type flagged, mapped work type resolves.
+- Re-resolve matches when the import tab loads.
+- Add a "Needs E-code" filter to the Work Type Codes sheet (query param).
+- No schema change.
+
+## Optional ideas
+- Add a "Payroll import" tag on auto-created work types so they're easy to find or hide in the work type dashboards.
