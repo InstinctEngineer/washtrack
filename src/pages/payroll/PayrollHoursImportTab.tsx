@@ -17,6 +17,7 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 
 type Employee = { id: string; name: string; employee_id: string | null };
 type PayLine = { id: string; employee_id: string | null; display_name: string; provider_employee_number: string | null; pay_code_id: string; department: string; task_label: string; rate: number; pay_type: string; effective_date: string; end_date: string | null; is_active: boolean; sort_order: number; pay_code?: { id: string; code: string; department: string; default_pay_type: string } | null };
@@ -24,7 +25,7 @@ type Period = { id: string; period_start: string; period_end: string; check_date
 type WorkType = { id: string; name: string };
 type JobAlias = { id: string; job_name: string; job_name_normalized: string; pay_code_id: string };
 type ImportedRow = { id: string; employee_id: string | null; employee_line_id: string | null; raw_name: string; provider_employee_number: string | null; department: string | null; task_label: string | null; hours: number; ot_hours: number };
-type MatchBasis = 'number' | 'name' | 'unknown_number';
+type MatchBasis = 'number' | 'name' | 'unknown_number' | 'unknown_name';
 type PreviewRow = ParsedHoursRow & { employee_id: string | null; employee_line_id: string | null; matched_label: string | null; match_basis: MatchBasis };
 
 type Props = {
@@ -101,7 +102,7 @@ export default function PayrollHoursImportTab({ period, openPeriods, onSelectPer
     const empLines = payLines.filter(line => lineBelongsToRow(line, row));
     const variants = nameVariants(row.raw_name);
     const employee_id = empLines.find(line => line.employee_id)?.employee_id ?? employees.find(emp => nameVariants(emp.name).some(name => variants.includes(name)))?.id ?? null;
-    return { employee_id, empLines, match_basis: 'name' };
+    return { employee_id, empLines, match_basis: employee_id || empLines.length > 0 ? 'name' : 'unknown_name' };
   };
 
   const preparePreview = async () => {
@@ -116,7 +117,7 @@ export default function PayrollHoursImportTab({ period, openPeriods, onSelectPer
       if (parsed.rows.length === 0) { toast.error('No employee rows were found in that file'); return; }
       const rows: PreviewRow[] = parsed.rows.map(row => {
         const { employee_id, empLines, match_basis } = resolveEmployeeMatch(row);
-        const lineId = match_basis !== 'unknown_number' && row.task_label ? matchJobToLine(row.task_label, empLines, matchContext) : null;
+        const lineId = match_basis !== 'unknown_number' && match_basis !== 'unknown_name' && row.task_label ? matchJobToLine(row.task_label, empLines, matchContext) : null;
         const matched = lineId ? empLines.find(line => line.id === lineId) : undefined;
         const matched_label = matched ? `${matched.pay_code?.code || ''} · ${matched.task_label}` : null;
         return { ...row, employee_id, employee_line_id: lineId, matched_label, match_basis };
@@ -269,12 +270,15 @@ export default function PayrollHoursImportTab({ period, openPeriods, onSelectPer
                   {unmatchedRows.map(row => {
                     const unknownNumber = !row.employee_id && Boolean((row.provider_employee_number || '').trim());
                     const chosenEmployeeId = pickedEmployees[row.id] || row.employee_id || '';
-                    const empLines = chosenEmployeeId ? payLines.filter(line => line.employee_id === chosenEmployeeId) : unknownNumber ? [] : payLines.filter(line => lineBelongsToRow(line, row));
+                    const matchedByNameLines = unknownNumber ? [] : payLines.filter(line => lineBelongsToRow(line, row));
+                    const unknownEmployee = unknownNumber || (!row.employee_id && matchedByNameLines.length === 0);
+                    const empLines = chosenEmployeeId ? payLines.filter(line => line.employee_id === chosenEmployeeId) : unknownEmployee ? [] : matchedByNameLines;
                     return (
                       <TableRow key={row.id}>
                         <TableCell>
                           <div>{row.raw_name}</div>
                           {unknownNumber && <span className="mt-1 inline-block rounded-full bg-destructive/10 px-2 py-0.5 text-xs font-medium text-destructive">Unknown employee #</span>}
+                          {!unknownNumber && unknownEmployee && <span className="mt-1 inline-block rounded-full bg-destructive/10 px-2 py-0.5 text-xs font-medium text-destructive">Unknown employee</span>}
                         </TableCell>
                         <TableCell>{row.provider_employee_number || '—'}</TableCell>
                         <TableCell className="font-medium">{row.task_label || '—'}</TableCell>
@@ -282,14 +286,14 @@ export default function PayrollHoursImportTab({ period, openPeriods, onSelectPer
                         <TableCell>{row.hours}{row.ot_hours > 0 ? ` (+${row.ot_hours} OT)` : ''}</TableCell>
                         <TableCell>
                           <div className="flex flex-wrap items-center gap-2">
-                            {unknownNumber && (
+                            {unknownEmployee && (
                               <select aria-label={`Employee for ${row.raw_name} ${row.task_label || ''}`} className="h-9 w-48 rounded-md border bg-background px-2 text-sm" disabled={!editable || working} value={chosenEmployeeId} onChange={event => setPickedEmployees(current => ({ ...current, [row.id]: event.target.value }))}>
                                 <option value="">Choose employee…</option>
                                 {employees.map(emp => <option key={emp.id} value={emp.id}>{emp.name}</option>)}
                               </select>
                             )}
                             <select aria-label={`Assign ${row.raw_name} ${row.task_label}`} className="h-9 w-64 rounded-md border bg-background px-2 text-sm" disabled={!editable || working} defaultValue="" onChange={event => { const line = empLines.find(item => item.id === event.target.value); if (line) void assignRowToLine(row, line); }}>
-                              <option value="">{unknownNumber && !chosenEmployeeId ? 'Pick an employee first…' : empLines.length ? 'Choose pay line…' : 'No pay lines for employee'}</option>
+                              <option value="">{unknownEmployee && !chosenEmployeeId ? 'Pick an employee first…' : empLines.length ? 'Choose pay line…' : 'No pay lines for employee'}</option>
                               {empLines.map(line => <option key={line.id} value={line.id}>{line.pay_code?.code || ''} · {line.task_label} ({line.pay_type})</option>)}
                             </select>
                             <Button size="sm" variant="outline" disabled={!editable || working} onClick={() => openAddLine(row)}><Plus className="mr-1 h-3.5 w-3.5" />Add pay line</Button>
@@ -343,9 +347,18 @@ export default function PayrollHoursImportTab({ period, openPeriods, onSelectPer
             </div>
           )}
           {preview && (
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 rounded-md border bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
+              <span className="font-medium text-foreground">Match guide:</span>
+              <span><strong className="text-foreground">E-Code · Job</strong> = auto-fills that pay line</span>
+              <span><span className="whitespace-nowrap rounded-full bg-destructive/10 px-1.5 py-0.5 font-medium text-destructive">Unmatched job</span> = employee found, assign job after import</span>
+              <span><span className="whitespace-nowrap rounded-full bg-destructive/10 px-1.5 py-0.5 font-medium text-destructive">Unknown employee / #</span> = employee or ID not found in system</span>
+              <span><span className="whitespace-nowrap rounded-full bg-amber-500/15 px-1.5 py-0.5 font-medium text-amber-700 dark:text-amber-400">Matched by name (no ID)</span> = no ID in file, matched by name</span>
+            </div>
+          )}
+          {preview && (
             <div className="overflow-auto">
               <Table className="min-w-[740px]">
-                <TableHeader><TableRow><TableHead>Employee</TableHead><TableHead>Employee #</TableHead><TableHead>Job</TableHead><TableHead>Team</TableHead><TableHead>Hours</TableHead><TableHead>Match</TableHead></TableRow></TableHeader>
+                <TableHeader><TableRow><TableHead>Employee</TableHead><TableHead>Employee #</TableHead><TableHead>Job</TableHead><TableHead>Team</TableHead><TableHead>Hours</TableHead><TableHead>Pay Line Match</TableHead></TableRow></TableHeader>
                 <TableBody>
                   {preview.rows.map((row, index) => (
                     <TableRow key={`${row.raw_name}-${row.task_label}-${index}`}>
@@ -357,16 +370,48 @@ export default function PayrollHoursImportTab({ period, openPeriods, onSelectPer
                       <TableCell>
                         <div className="flex flex-wrap items-center gap-1.5">
                           {row.match_basis === 'unknown_number' ? (
-                            <span className="rounded-full bg-destructive/10 px-2 py-0.5 text-xs font-medium text-destructive">Unknown employee #</span>
+                            <Tooltip>
+                              <TooltipTrigger asChild>
+                                <span className="cursor-help whitespace-nowrap rounded-full bg-destructive/10 px-2 py-0.5 text-xs font-medium text-destructive">Unknown employee #</span>
+                              </TooltipTrigger>
+                              <TooltipContent>Employee # &ldquo;{row.provider_employee_number}&rdquo; was not found in Pay Rates or Users. You can pick the employee after importing.</TooltipContent>
+                            </Tooltip>
+                          ) : row.match_basis === 'unknown_name' ? (
+                            <Tooltip>
+                              <TooltipTrigger asChild>
+                                <span className="cursor-help whitespace-nowrap rounded-full bg-destructive/10 px-2 py-0.5 text-xs font-medium text-destructive">Unknown employee</span>
+                              </TooltipTrigger>
+                              <TooltipContent>No employee # in file and &ldquo;{row.raw_name}&rdquo; did not match any employee. You can assign this row after importing.</TooltipContent>
+                            </Tooltip>
                           ) : row.matched_label ? (
-                            <span className="text-sm">{row.matched_label}</span>
+                            <Tooltip>
+                              <TooltipTrigger asChild>
+                                <span className="cursor-help text-sm">{row.matched_label}</span>
+                              </TooltipTrigger>
+                              <TooltipContent>Matched — these hours will fill this pay line on the Weekly Run.</TooltipContent>
+                            </Tooltip>
                           ) : row.task_label ? (
-                            <span className="rounded-full bg-destructive/10 px-2 py-0.5 text-xs font-medium text-destructive">Unmatched</span>
+                            <Tooltip>
+                              <TooltipTrigger asChild>
+                                <span className="cursor-help whitespace-nowrap rounded-full bg-destructive/10 px-2 py-0.5 text-xs font-medium text-destructive">Unmatched job</span>
+                              </TooltipTrigger>
+                              <TooltipContent>Employee found, but &ldquo;{row.task_label}&rdquo; does not match any of their pay lines. Hours stay at 0 until assigned under Unmatched jobs.</TooltipContent>
+                            </Tooltip>
                           ) : (
-                            <span className="text-xs text-muted-foreground">Employee total</span>
+                            <Tooltip>
+                              <TooltipTrigger asChild>
+                                <span className="cursor-help text-xs text-muted-foreground">Employee total</span>
+                              </TooltipTrigger>
+                              <TooltipContent>Employee summary row with no individual job breakdown.</TooltipContent>
+                            </Tooltip>
                           )}
                           {row.match_basis === 'name' && (
-                            <span className="rounded-full bg-amber-500/15 px-2 py-0.5 text-xs font-medium text-amber-700 dark:text-amber-400">Matched by name (no employee #)</span>
+                            <Tooltip>
+                              <TooltipTrigger asChild>
+                                <span className="cursor-help whitespace-nowrap rounded-full bg-amber-500/15 px-2 py-0.5 text-xs font-medium text-amber-700 dark:text-amber-400">Matched by name (no ID)</span>
+                              </TooltipTrigger>
+                              <TooltipContent>No employee # was in the file, so this employee was matched by name instead of ID #.</TooltipContent>
+                            </Tooltip>
                           )}
                         </div>
                       </TableCell>
