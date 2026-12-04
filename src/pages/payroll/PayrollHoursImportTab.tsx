@@ -1,12 +1,12 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { format } from 'date-fns';
-import { AlertTriangle, Loader2, Plus, RefreshCw, Trash2, Upload } from 'lucide-react';
+import { AlertTriangle, ArrowRight, Loader2, Plus, RefreshCw, Trash2, Upload } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import { toast } from 'sonner';
 import { useAuth } from '@/contexts/AuthContext';
 import { logAction } from '@/lib/activityLogger';
 import { isPeriodEditable, isUnmappedImportRow } from '@/lib/payrollPeriod';
-import { EmployeeTotalCheck, JobMatchContext, lineBelongsToRow, matchJobToLine, nameVariants, normalizeEmployeeNumber, normalizeText, ParsedHoursRow, parseTimeCardRows } from '@/lib/timeCardParser';
+import { classifyImportJobWorkType, EmployeeTotalCheck, findMissingWorkTypeNames, JobMatchContext, lineBelongsToRow, matchJobToLine, nameVariants, normalizeEmployeeNumber, normalizeText, normalizeWorkTypeName, ParsedHoursRow, parseTimeCardRows, WorkTypeJobStatus } from '@/lib/timeCardParser';
 import { usePayCodes, payCodeLabel } from '@/hooks/usePayCodes';
 import { supabase } from '@/integrations/supabase/client';
 import { Button } from '@/components/ui/button';
@@ -26,7 +26,7 @@ type WorkType = { id: string; name: string };
 type JobAlias = { id: string; job_name: string; job_name_normalized: string; pay_code_id: string };
 type ImportedRow = { id: string; employee_id: string | null; employee_line_id: string | null; raw_name: string; provider_employee_number: string | null; department: string | null; task_label: string | null; hours: number; ot_hours: number };
 type MatchBasis = 'number' | 'name' | 'unknown_number' | 'unknown_name';
-type PreviewRow = ParsedHoursRow & { employee_id: string | null; employee_line_id: string | null; matched_label: string | null; match_basis: MatchBasis };
+type PreviewRow = ParsedHoursRow & { employee_id: string | null; employee_line_id: string | null; matched_label: string | null; match_basis: MatchBasis; work_type_status: WorkTypeJobStatus };
 
 type Props = {
   period: Period | null;
@@ -41,9 +41,12 @@ type Props = {
   onGenerateRun: () => Promise<void>;
   onReloadSetup: () => Promise<void>;
   onImportsChanged: () => Promise<void>;
+  onOpenWorkTypeCodes: (filter?: 'all' | 'mapped' | 'unmapped') => void;
+  justCreatedWorkTypeKeys: Set<string>;
+  onWorkTypesCreated: (keys: string[]) => void;
 };
 
-export default function PayrollHoursImportTab({ period, openPeriods, onSelectPeriod, employees, payLines, workTypes, workTypeCodes, working, setWorking, onGenerateRun, onReloadSetup, onImportsChanged }: Props) {
+export default function PayrollHoursImportTab({ period, openPeriods, onSelectPeriod, employees, payLines, workTypes, workTypeCodes, working, setWorking, onGenerateRun, onReloadSetup, onImportsChanged, onOpenWorkTypeCodes, justCreatedWorkTypeKeys, onWorkTypesCreated }: Props) {
   const { user } = useAuth();
   const { payCodes, activePayCodes, payCodeById } = usePayCodes();
   const [hoursFile, setHoursFile] = useState<File | null>(null);
@@ -55,6 +58,7 @@ export default function PayrollHoursImportTab({ period, openPeriods, onSelectPer
   const [pickedEmployees, setPickedEmployees] = useState<Record<string, string>>({});
   const [addTarget, setAddTarget] = useState<ImportedRow | null>(null);
   const [addForm, setAddForm] = useState({ employee_id: '', pay_code_id: '', department: '', task_label: '', rate: '0', pay_type: 'Hourly' });
+  const resolvingRef = useRef(false);
 
   const editable = isPeriodEditable(period?.status);
 
@@ -84,7 +88,7 @@ export default function PayrollHoursImportTab({ period, openPeriods, onSelectPer
     return { aliases: aliasMap, workTypeNamesByCode: wtByCode, descriptionByCode: descByCode };
   }, [aliases, workTypes, workTypeCodes, payCodes]);
 
-  const resolveEmployeeMatch = (row: { raw_name: string; provider_employee_number?: string | null; employee_id?: string | null }): { employee_id: string | null; empLines: PayLine[]; match_basis: MatchBasis } => {
+  const resolveEmployeeMatch = useCallback((row: { raw_name: string; provider_employee_number?: string | null; employee_id?: string | null }): { employee_id: string | null; empLines: PayLine[]; match_basis: MatchBasis } => {
     const num = normalizeEmployeeNumber(row.provider_employee_number);
     if (num) {
       const byLineNum = payLines.filter(line => normalizeEmployeeNumber(line.provider_employee_number) === num);
@@ -103,7 +107,37 @@ export default function PayrollHoursImportTab({ period, openPeriods, onSelectPer
     const variants = nameVariants(row.raw_name);
     const employee_id = empLines.find(line => line.employee_id)?.employee_id ?? employees.find(emp => nameVariants(emp.name).some(name => variants.includes(name)))?.id ?? null;
     return { employee_id, empLines, match_basis: employee_id || empLines.length > 0 ? 'name' : 'unknown_name' };
-  };
+  }, [employees, payLines]);
+
+  // Auto-resolve previously unmatched rows when work type E-codes, pay lines, or aliases are updated.
+  useEffect(() => {
+    if (!period || !editable || working || resolvingRef.current || importedRows.length === 0) return;
+    const candidates = importedRows.filter(row => !row.employee_line_id && Boolean((row.task_label || '').trim()));
+    if (candidates.length === 0) return;
+    const updates: Array<{ id: string; employee_line_id: string; employee_id: string | null }> = [];
+    for (const row of candidates) {
+      const { employee_id, empLines, match_basis } = resolveEmployeeMatch(row);
+      if (match_basis === 'unknown_number' || match_basis === 'unknown_name' || empLines.length === 0) continue;
+      const lineId = matchJobToLine(row.task_label || '', empLines, matchContext);
+      if (lineId) updates.push({ id: row.id, employee_line_id: lineId, employee_id: employee_id ?? row.employee_id });
+    }
+    if (updates.length === 0) return;
+    resolvingRef.current = true;
+    void (async () => {
+      try {
+        const results = await Promise.all(
+          updates.map(u => supabase.from('payroll_hours_imports').update({ employee_line_id: u.employee_line_id, employee_id: u.employee_id }).eq('id', u.id)),
+        );
+        if (results.some(r => r.error)) return;
+        await loadImports(period.id);
+        await onImportsChanged();
+        setNeedsRegenerate(true);
+        toast.success(`Matched ${updates.length} imported row${updates.length === 1 ? '' : 's'} from updated E-codes`);
+      } finally {
+        resolvingRef.current = false;
+      }
+    })();
+  }, [period, editable, working, importedRows, matchContext, resolveEmployeeMatch, loadImports, onImportsChanged]);
 
   const preparePreview = async () => {
     if (!hoursFile || !period) { toast.error('Choose a file and pay period first'); return; }
@@ -120,7 +154,8 @@ export default function PayrollHoursImportTab({ period, openPeriods, onSelectPer
         const lineId = match_basis !== 'unknown_number' && match_basis !== 'unknown_name' && row.task_label ? matchJobToLine(row.task_label, empLines, matchContext) : null;
         const matched = lineId ? empLines.find(line => line.id === lineId) : undefined;
         const matched_label = matched ? `${matched.pay_code?.code || ''} · ${matched.task_label}` : null;
-        return { ...row, employee_id, employee_line_id: lineId, matched_label, match_basis };
+        const work_type_status = classifyImportJobWorkType(row.task_label, workTypes, workTypeCodes).status;
+        return { ...row, employee_id, employee_line_id: lineId, matched_label, match_basis, work_type_status };
       });
       setPreview({ rows, mismatches: parsed.mismatches, filename: hoursFile.name });
     } catch (error) {
@@ -135,6 +170,21 @@ export default function PayrollHoursImportTab({ period, openPeriods, onSelectPer
     if (!preview || !period || !editable) return;
     setWorking(true);
     try {
+      let createdCount = 0;
+      if (previewMissingWorkTypes.length > 0) {
+        const { data: allWorkTypes, error: wtFetchError } = await supabase.from('work_types').select('id, name');
+        if (wtFetchError) throw wtFetchError;
+        const toInsert = findMissingWorkTypeNames(previewMissingWorkTypes, (allWorkTypes || []) as Array<{ name: string }>);
+        if (toInsert.length > 0) {
+          const { error: wtInsertError } = await supabase.from('work_types').insert(
+            toInsert.map(name => ({ name, rate_type: 'hourly', is_active: true, is_service: false })),
+          );
+          if (wtInsertError) throw wtInsertError;
+          createdCount = toInsert.length;
+          onWorkTypesCreated(toInsert.map(normalizeWorkTypeName));
+          logAction('payroll_work_types_auto_created', period.id, { count: toInsert.length, names: toInsert });
+        }
+      }
       const { error } = await supabase.from('payroll_hours_imports').delete().eq('period_id', period.id);
       if (error) throw error;
       const payload = preview.rows.map(row => ({
@@ -147,8 +197,10 @@ export default function PayrollHoursImportTab({ period, openPeriods, onSelectPer
       if (insertError) throw insertError;
       const unmatched = preview.rows.filter(isUnmappedImportRow).length;
       setPreview(null);
+      if (createdCount > 0) await onReloadSetup();
       await loadImports(period.id);
-      toast.success(unmatched > 0 ? `Imported ${payload.length} rows (${unmatched} unmatched job${unmatched === 1 ? '' : 's'} below)` : `Imported ${payload.length} hour rows`);
+      const createdNote = createdCount > 0 ? `${createdCount} new work type${createdCount === 1 ? '' : 's'} created · ` : '';
+      toast.success(unmatched > 0 ? `Imported ${payload.length} rows (${createdNote}${unmatched} needing E-code or assignment below)` : `Imported ${payload.length} hour rows`);
       await onGenerateRun();
     } catch (error) {
       console.error('Hours import failed:', error);
@@ -218,6 +270,10 @@ export default function PayrollHoursImportTab({ period, openPeriods, onSelectPer
 
   const unmatchedRows = useMemo(() => importedRows.filter(isUnmappedImportRow), [importedRows]);
   const previewUnmatchedCount = useMemo(() => preview ? preview.rows.filter(isUnmappedImportRow).length : 0, [preview]);
+  const previewMissingWorkTypes = useMemo(
+    () => preview ? findMissingWorkTypeNames(preview.rows.filter(row => !row.employee_line_id && row.task_label).map(row => row.task_label), workTypes) : [],
+    [preview, workTypes],
+  );
 
   return (
     <div className="space-y-6">
@@ -253,14 +309,20 @@ export default function PayrollHoursImportTab({ period, openPeriods, onSelectPer
           <CardHeader>
             <CardTitle className="flex flex-wrap items-center justify-between gap-2 text-lg">
               <span>Unmatched jobs · {unmatchedRows.length}</span>
-              {editable && (
-                <label className="flex cursor-pointer items-center gap-2 text-sm font-normal">
-                  <Checkbox checked={rememberMapping} onCheckedChange={checked => setRememberMapping(checked === true)} />
-                  Remember for future imports
-                </label>
-              )}
+              <div className="flex flex-wrap items-center gap-3">
+                <Button size="sm" variant="outline" onClick={() => onOpenWorkTypeCodes('unmapped')}>
+                  Map E-codes
+                  <ArrowRight className="ml-1.5 h-3.5 w-3.5" />
+                </Button>
+                {editable && (
+                  <label className="flex cursor-pointer items-center gap-2 text-sm font-normal">
+                    <Checkbox checked={rememberMapping} onCheckedChange={checked => setRememberMapping(checked === true)} />
+                    Remember for future imports
+                  </label>
+                )}
+              </div>
             </CardTitle>
-            <CardDescription>{editable ? 'Pick the employee pay line for each unmatched job, or add a pay line on the spot.' : 'This week is completed. Reopen it in Weekly Run to assign unmatched jobs.'}</CardDescription>
+            <CardDescription>{editable ? 'Map new or uncoded work types on Work Type Codes, or pick/add an employee pay line below.' : 'This week is completed. Reopen it in Weekly Run to assign unmatched jobs.'}</CardDescription>
           </CardHeader>
           <CardContent>
             <div className="overflow-auto">
@@ -273,6 +335,8 @@ export default function PayrollHoursImportTab({ period, openPeriods, onSelectPer
                     const matchedByNameLines = unknownNumber ? [] : payLines.filter(line => lineBelongsToRow(line, row));
                     const unknownEmployee = unknownNumber || (!row.employee_id && matchedByNameLines.length === 0);
                     const empLines = chosenEmployeeId ? payLines.filter(line => line.employee_id === chosenEmployeeId) : unknownEmployee ? [] : matchedByNameLines;
+                    const wtInfo = classifyImportJobWorkType(row.task_label, workTypes, workTypeCodes);
+                    const isJustCreated = Boolean(row.task_label) && justCreatedWorkTypeKeys.has(normalizeWorkTypeName(row.task_label));
                     return (
                       <TableRow key={row.id}>
                         <TableCell>
@@ -281,7 +345,15 @@ export default function PayrollHoursImportTab({ period, openPeriods, onSelectPer
                           {!unknownNumber && unknownEmployee && <span className="mt-1 inline-block rounded-full bg-destructive/10 px-2 py-0.5 text-xs font-medium text-destructive">Unknown employee</span>}
                         </TableCell>
                         <TableCell>{row.provider_employee_number || '—'}</TableCell>
-                        <TableCell className="font-medium">{row.task_label || '—'}</TableCell>
+                        <TableCell className="font-medium">
+                          <div>{row.task_label || '—'}</div>
+                          {(wtInfo.status === 'new' || (wtInfo.status === 'needs_ecode' && isJustCreated)) && (
+                            <span className="mt-1 inline-block rounded-full bg-amber-500/15 px-2 py-0.5 text-xs font-medium text-amber-700 dark:text-amber-400">New work type – needs E-code</span>
+                          )}
+                          {wtInfo.status === 'needs_ecode' && !isJustCreated && (
+                            <span className="mt-1 inline-block rounded-full bg-destructive/10 px-2 py-0.5 text-xs font-medium text-destructive">Needs E-code</span>
+                          )}
+                        </TableCell>
                         <TableCell>{row.department || '—'}</TableCell>
                         <TableCell>{row.hours}{row.ot_hours > 0 ? ` (+${row.ot_hours} OT)` : ''}</TableCell>
                         <TableCell>
@@ -338,7 +410,11 @@ export default function PayrollHoursImportTab({ period, openPeriods, onSelectPer
         <DialogContent className="max-h-[90vh] max-w-4xl overflow-y-auto">
           <DialogHeader>
             <DialogTitle>Preview hours import</DialogTitle>
-            <DialogDescription>{preview ? `${preview.filename} · ${preview.rows.length} row${preview.rows.length === 1 ? '' : 's'} · ${preview.rows.length - previewUnmatchedCount} matched · ${previewUnmatchedCount} unmatched` : ''}</DialogDescription>
+            <DialogDescription>
+              {preview
+                ? `${preview.filename} · ${preview.rows.length} row${preview.rows.length === 1 ? '' : 's'} · ${preview.rows.length - previewUnmatchedCount} matched · ${previewUnmatchedCount} unmatched${previewMissingWorkTypes.length > 0 ? ` · ${previewMissingWorkTypes.length} new work type${previewMissingWorkTypes.length === 1 ? '' : 's'} will be created` : ''}`
+                : ''}
+            </DialogDescription>
           </DialogHeader>
           {preview && preview.mismatches.length > 0 && (
             <div className="space-y-1 rounded-md border border-amber-500/40 bg-amber-500/10 p-3 text-sm">
@@ -350,7 +426,9 @@ export default function PayrollHoursImportTab({ period, openPeriods, onSelectPer
             <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 rounded-md border bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
               <span className="font-medium text-foreground">Match guide:</span>
               <span><strong className="text-foreground">E-Code · Job</strong> = auto-fills that pay line</span>
-              <span><span className="whitespace-nowrap rounded-full bg-destructive/10 px-1.5 py-0.5 font-medium text-destructive">Unmatched job</span> = employee found, assign job after import</span>
+              <span><span className="whitespace-nowrap rounded-full bg-amber-500/15 px-1.5 py-0.5 font-medium text-amber-700 dark:text-amber-400">New work type – needs E-code</span> = created on import, map E-code after</span>
+              <span><span className="whitespace-nowrap rounded-full bg-destructive/10 px-1.5 py-0.5 font-medium text-destructive">Needs E-code</span> = existing work type has no E-code yet</span>
+              <span><span className="whitespace-nowrap rounded-full bg-destructive/10 px-1.5 py-0.5 font-medium text-destructive">Unmatched job</span> = employee has no pay line for this E-code</span>
               <span><span className="whitespace-nowrap rounded-full bg-destructive/10 px-1.5 py-0.5 font-medium text-destructive">Unknown employee / #</span> = employee or ID not found in system</span>
               <span><span className="whitespace-nowrap rounded-full bg-amber-500/15 px-1.5 py-0.5 font-medium text-amber-700 dark:text-amber-400">Matched by name (no ID)</span> = no ID in file, matched by name</span>
             </div>
@@ -391,12 +469,28 @@ export default function PayrollHoursImportTab({ period, openPeriods, onSelectPer
                               <TooltipContent>Matched — these hours will fill this pay line on the Weekly Run.</TooltipContent>
                             </Tooltip>
                           ) : row.task_label ? (
-                            <Tooltip>
-                              <TooltipTrigger asChild>
-                                <span className="cursor-help whitespace-nowrap rounded-full bg-destructive/10 px-2 py-0.5 text-xs font-medium text-destructive">Unmatched job</span>
-                              </TooltipTrigger>
-                              <TooltipContent>Employee found, but &ldquo;{row.task_label}&rdquo; does not match any of their pay lines. Hours stay at 0 until assigned under Unmatched jobs.</TooltipContent>
-                            </Tooltip>
+                            row.work_type_status === 'new' ? (
+                              <Tooltip>
+                                <TooltipTrigger asChild>
+                                  <span className="cursor-help whitespace-nowrap rounded-full bg-amber-500/15 px-2 py-0.5 text-xs font-medium text-amber-700 dark:text-amber-400">New work type – needs E-code</span>
+                                </TooltipTrigger>
+                                <TooltipContent>No work type matches &ldquo;{row.task_label}&rdquo;. Confirming creates an hourly work type — map its E-code on Work Type Codes.</TooltipContent>
+                              </Tooltip>
+                            ) : row.work_type_status === 'needs_ecode' ? (
+                              <Tooltip>
+                                <TooltipTrigger asChild>
+                                  <span className="cursor-help whitespace-nowrap rounded-full bg-destructive/10 px-2 py-0.5 text-xs font-medium text-destructive">Needs E-code</span>
+                                </TooltipTrigger>
+                                <TooltipContent>Work type &ldquo;{row.task_label}&rdquo; exists but has no E-code yet. Map its E-code on Work Type Codes.</TooltipContent>
+                              </Tooltip>
+                            ) : (
+                              <Tooltip>
+                                <TooltipTrigger asChild>
+                                  <span className="cursor-help whitespace-nowrap rounded-full bg-destructive/10 px-2 py-0.5 text-xs font-medium text-destructive">Unmatched job</span>
+                                </TooltipTrigger>
+                                <TooltipContent>Work type &ldquo;{row.task_label}&rdquo; has an E-code, but this employee has no pay line for it. Assign or add a pay line under Unmatched jobs.</TooltipContent>
+                              </Tooltip>
+                            )
                           ) : (
                             <Tooltip>
                               <TooltipTrigger asChild>

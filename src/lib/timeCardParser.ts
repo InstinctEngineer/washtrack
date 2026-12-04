@@ -16,6 +16,54 @@ export type ParsedTimeCard = { rows: ParsedHoursRow[]; mismatches: EmployeeTotal
 export const normalizeText = (value: unknown) =>
   String(value ?? '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
 
+/** Normalizes a work type or job name for duplicate checks: trims, collapses whitespace, and lowercases. */
+export const normalizeWorkTypeName = (value: unknown) =>
+  String(value ?? '').trim().replace(/\s+/g, ' ').toLowerCase();
+
+export type WorkTypeRef = { id: string; name: string };
+export type WorkTypeJobStatus = 'none' | 'new' | 'needs_ecode' | 'mapped';
+
+/** Finds an existing work type matching a job name, ignoring case and extra spaces. */
+export const findMatchingWorkType = (jobName: string | null | undefined, workTypes: WorkTypeRef[]): WorkTypeRef | undefined => {
+  const key = normalizeWorkTypeName(jobName);
+  if (!key) return undefined;
+  const exact = workTypes.find(wt => normalizeWorkTypeName(wt.name) === key);
+  if (exact) return exact;
+  const loose = normalizeText(jobName);
+  return loose ? workTypes.find(wt => normalizeText(wt.name) === loose) : undefined;
+};
+
+/** Returns unique trimmed job names that do not match any existing work type (ignoring case and extra spaces). */
+export const findMissingWorkTypeNames = (jobNames: Array<string | null | undefined>, existingWorkTypes: Array<{ name: string }>): string[] => {
+  const seen = new Set(existingWorkTypes.map(wt => normalizeWorkTypeName(wt.name)).filter(Boolean));
+  const seenLoose = new Set(existingWorkTypes.map(wt => normalizeText(wt.name)).filter(Boolean));
+  const missing: string[] = [];
+  for (const raw of jobNames) {
+    const clean = String(raw ?? '').trim().replace(/\s+/g, ' ');
+    const key = normalizeWorkTypeName(clean);
+    const loose = normalizeText(clean);
+    if (!key || seen.has(key) || (loose && seenLoose.has(loose))) continue;
+    seen.add(key);
+    if (loose) seenLoose.add(loose);
+    missing.push(clean);
+  }
+  return missing;
+};
+
+/** Classifies a job name against existing work types and their assigned E-codes. */
+export const classifyImportJobWorkType = (
+  jobName: string | null | undefined,
+  workTypes: WorkTypeRef[],
+  workTypeCodes: Record<string, string>,
+): { status: WorkTypeJobStatus; workType?: WorkTypeRef; payCodeId?: string } => {
+  if (!normalizeWorkTypeName(jobName)) return { status: 'none' };
+  const workType = findMatchingWorkType(jobName, workTypes);
+  if (!workType) return { status: 'new' };
+  const payCodeId = workTypeCodes[workType.id];
+  if (!payCodeId) return { status: 'needs_ecode', workType };
+  return { status: 'mapped', workType, payCodeId };
+};
+
 /** Normalizes an employee number for matching (trims and strips leading zeros on all-digit IDs). */
 export const normalizeEmployeeNumber = (value: unknown): string => {
   const trimmed = String(value ?? '').trim();
@@ -186,7 +234,7 @@ export type JobMatchContext = {
   descriptionByCode: Map<string, string>;
 };
 
-/** Picks the employee's pay line for a job: saved mapping, then task label, then mapped work type name, then E code description. */
+/** Picks the employee's pay line for a job: saved mapping, then mapped work type E code, then task label, then E code description. */
 export const matchJobToLine = (job: string, employeeLines: MatchableLine[], context: JobMatchContext): string | null => {
   const target = normalizeText(job);
   if (!target || employeeLines.length === 0) return null;
@@ -197,10 +245,10 @@ export const matchJobToLine = (job: string, employeeLines: MatchableLine[], cont
     const byAlias = employeeLines.filter(line => line.pay_code_id === aliasCode);
     if (byAlias.length) return prefer(byAlias);
   }
-  const byTask = employeeLines.filter(line => normalizeText(line.task_label) === target);
-  if (byTask.length) return prefer(byTask);
   const byWorkType = employeeLines.filter(line => (context.workTypeNamesByCode.get(line.pay_code_id) || []).includes(target));
   if (byWorkType.length) return prefer(byWorkType);
+  const byTask = employeeLines.filter(line => normalizeText(line.task_label) === target);
+  if (byTask.length) return prefer(byTask);
   const byDescription = employeeLines.filter(line => context.descriptionByCode.get(line.pay_code_id) === target);
   if (byDescription.length) return prefer(byDescription);
   return null;

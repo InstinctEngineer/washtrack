@@ -1,6 +1,6 @@
 // @ts-ignore -- bun's built-in test runner; types not installed for the app typecheck
 import { describe, expect, it } from 'bun:test';
-import { filterImportedHoursForLine, lineBelongsToRow, matchJobToLine, normalizeText, parseTimeCardRows, splitNameAndNumber } from './timeCardParser';
+import { classifyImportJobWorkType, filterImportedHoursForLine, findMissingWorkTypeNames, lineBelongsToRow, matchJobToLine, normalizeText, parseTimeCardRows, splitNameAndNumber } from './timeCardParser';
 
 describe('parseTimeCardRows', () => {
   it('skips report title rows, breaks grouped employees into per-job rows, and does not double-count total rows', () => {
@@ -110,12 +110,50 @@ describe('matchJobToLine', () => {
     descriptionByCode: new Map([['c3', normalizeText('Travel Time')]]),
   };
 
-  it('matches in order: saved alias, then task label, then mapped work type, then E code description', () => {
+  it('matches in order: saved alias, then mapped work type, then task label, then E code description', () => {
     expect(matchJobToLine('  custom alias job ', lines, context)).toBe('line-desc');
     expect(matchJobToLine('SHOP PREP', lines, context)).toBe('line-task');
     expect(matchJobToLine('move vehicle', lines, context)).toBe('line-wt');
     expect(matchJobToLine('Travel Time', lines, context)).toBe('line-desc');
     expect(matchJobToLine('Unknown Job', lines, context)).toBeNull();
+  });
+});
+
+describe('work type auto-creation and E-code classification', () => {
+  const existing = [
+    { id: 'wt-1', name: 'Move Vehicle' },
+    { id: 'wt-2', name: 'Cars Washed' },
+  ];
+  const codes: Record<string, string> = { 'wt-1': 'c2' };
+
+  it('matches existing work types ignoring case and extra spaces and creates each missing job once', () => {
+    const missing = findMissingWorkTypeNames(
+      ['  move   vehicle ', 'FedEx - Janitorial - FBLA', 'fedex - janitorial - fbla', 'ES&D   Lawn Care', 'ES&D Lawn Care', ''],
+      existing,
+    );
+    expect(missing).toEqual(['FedEx - Janitorial - FBLA', 'ES&D Lawn Care']);
+  });
+
+  it('flags missing work types as new, unmapped existing work types as needs_ecode, and mapped work types as mapped', () => {
+    expect(classifyImportJobWorkType('FedEx - Janitorial - FBLA', existing, codes).status).toBe('new');
+    expect(classifyImportJobWorkType('  cars   washed ', existing, codes).status).toBe('needs_ecode');
+    expect(classifyImportJobWorkType('MOVE VEHICLE', existing, codes)).toEqual({ status: 'mapped', workType: existing[0], payCodeId: 'c2' });
+    expect(classifyImportJobWorkType('', existing, codes).status).toBe('none');
+  });
+
+  it('leaves an unmapped work type unmatched until an E-code is assigned, then resolves to the employee pay line', () => {
+    const empLines = [
+      { id: 'line-jan', employee_id: 'e1', display_name: 'Anthony Holloway', provider_employee_number: '10025', pay_code_id: 'c-jan', task_label: 'Janitorial', pay_type: 'Hourly' },
+    ];
+    const beforeMap = { aliases: new Map<string, string>(), workTypeNamesByCode: new Map<string, string[]>(), descriptionByCode: new Map<string, string>() };
+    expect(matchJobToLine('FedEx - Janitorial - FBLA', empLines, beforeMap)).toBeNull();
+
+    const afterMap = {
+      aliases: new Map<string, string>(),
+      workTypeNamesByCode: new Map([['c-jan', [normalizeText('FedEx - Janitorial - FBLA')]]]),
+      descriptionByCode: new Map<string, string>(),
+    };
+    expect(matchJobToLine('FedEx - Janitorial - FBLA', empLines, afterMap)).toBe('line-jan');
   });
 });
 

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { addDays, format, startOfWeek } from 'date-fns';
 import { CalendarRange, CheckCircle2, Download, Loader2, Lock, Plus, RefreshCw, Search, Unlock, Wallet } from 'lucide-react';
 import { resolveWeekEnd } from '@/lib/weekEnd';
@@ -6,7 +7,7 @@ import { logAction } from '@/lib/activityLogger';
 import { useAuth } from '@/contexts/AuthContext';
 import { canCompletePeriod, countUnmappedImports, ImportRowForCompletion, isPeriodEditable, visiblePayrollPeriods } from '@/lib/payrollPeriod';
 import { aggregateWorkLogTotals, resolveLineQuantity, WorkLogForPayroll } from '@/lib/payrollTotals';
-import { filterImportedHoursForLine, ImportedHoursRecord } from '@/lib/timeCardParser';
+import { filterImportedHoursForLine, ImportedHoursRecord, lineBelongsToRow, normalizeEmployeeNumber, normalizeText } from '@/lib/timeCardParser';
 import { toast } from 'sonner';
 import { Layout } from '@/components/Layout';
 import { Button } from '@/components/ui/button';
@@ -51,7 +52,12 @@ const emptyLine = { employee_id: '', pay_code_id: '', department: '', task_label
 
 const PayrollDashboard = () => {
   const { user } = useAuth();
-  const [activeTab, setActiveTab] = useState<'run' | 'production' | 'lines' | 'codes' | 'ecodes' | 'hours'>('run');
+  const [searchParams, setSearchParams] = useSearchParams();
+  const initialTab = searchParams.get('tab');
+  const initialCodeFilter = searchParams.get('codeFilter');
+  const [activeTab, setActiveTab] = useState<'run' | 'production' | 'lines' | 'codes' | 'ecodes' | 'hours'>(
+    initialTab === 'production' || initialTab === 'lines' || initialTab === 'codes' || initialTab === 'ecodes' || initialTab === 'hours' ? initialTab : 'run',
+  );
   const [workTypes, setWorkTypes] = useState<WorkType[]>([]);
   const [workTypeCodes, setWorkTypeCodes] = useState<Record<string, string>>({});
   const [periodStart, setPeriodStart] = useState(asDateInput(mondayOf(new Date())));
@@ -66,7 +72,20 @@ const PayrollDashboard = () => {
   const [newLine, setNewLine] = useState(emptyLine);
   const { payCodes, activePayCodes, payCodeById } = usePayCodes();
   const [codeSearch, setCodeSearch] = useState('');
-  const [codeFilter, setCodeFilter] = useState<'all' | 'mapped' | 'unmapped'>('all');
+  const [codeFilter, setCodeFilter] = useState<'all' | 'mapped' | 'unmapped'>(
+    initialCodeFilter === 'mapped' || initialCodeFilter === 'unmapped' ? initialCodeFilter : 'all',
+  );
+  const [justCreatedWorkTypeKeys, setJustCreatedWorkTypeKeys] = useState<Set<string>>(() => new Set());
+
+  const recordCreatedWorkTypes = useCallback((keys: string[]) => {
+    setJustCreatedWorkTypeKeys(prev => new Set([...prev, ...keys]));
+  }, []);
+
+  const openWorkTypeCodes = useCallback((filter: 'all' | 'mapped' | 'unmapped' = 'unmapped') => {
+    setCodeFilter(filter);
+    setActiveTab('codes');
+    setSearchParams({ tab: 'codes', codeFilter: filter }, { replace: true });
+  }, [setSearchParams]);
 
   const [endLocked, setEndLocked] = useState(true);
   const [customEnd, setCustomEnd] = useState<string | null>(null);
@@ -233,7 +252,37 @@ const PayrollDashboard = () => {
     if (deleteError) { setWorkTypeCodes(current => ({ ...current, [workTypeId]: previous })); toast.error('Could not save the code'); return; }
     if (!payCodeId) return;
     const { error } = await supabase.from('payroll_work_type_map').insert({ work_type_id: workTypeId, location_id: null, pay_code_id: payCodeId });
-    if (error) { setWorkTypeCodes(current => ({ ...current, [workTypeId]: previous })); toast.error('Could not save the code'); }
+    if (error) { setWorkTypeCodes(current => ({ ...current, [workTypeId]: previous })); toast.error('Could not save the code'); return; }
+    if (period && isPeriodEditable(period.status)) {
+      const wt = workTypes.find(item => item.id === workTypeId);
+      const targetKey = wt ? normalizeText(wt.name) : '';
+      if (targetKey) {
+        const { data: unmapped } = await supabase
+          .from('payroll_hours_imports')
+          .select('id, employee_id, raw_name, provider_employee_number, task_label')
+          .eq('period_id', period.id)
+          .is('employee_line_id', null);
+        const matching = ((unmapped || []) as Array<{ id: string; employee_id: string | null; raw_name: string; provider_employee_number: string | null; task_label: string | null }>)
+          .filter(row => normalizeText(row.task_label) === targetKey);
+        const updates: Array<{ id: string; employee_line_id: string; employee_id: string | null }> = [];
+        for (const row of matching) {
+          const num = normalizeEmployeeNumber(row.provider_employee_number);
+          const empLines = num
+            ? payLines.filter(line => (row.employee_id && line.employee_id === row.employee_id) || normalizeEmployeeNumber(line.provider_employee_number) === num)
+            : payLines.filter(line => lineBelongsToRow(line, row));
+          const candidates = empLines.filter(line => line.pay_code_id === payCodeId);
+          const chosen = candidates.find(line => line.pay_type.trim().toLowerCase() === 'hourly') || candidates[0];
+          if (chosen) updates.push({ id: row.id, employee_line_id: chosen.id, employee_id: chosen.employee_id ?? row.employee_id });
+        }
+        if (updates.length > 0) {
+          await Promise.all(
+            updates.map(u => supabase.from('payroll_hours_imports').update({ employee_line_id: u.employee_line_id, employee_id: u.employee_id }).eq('id', u.id)),
+          );
+          await loadRun(period);
+          toast.success(`Matched ${updates.length} imported hour row${updates.length === 1 ? '' : 's'} to this E-code`);
+        }
+      }
+    }
   };
 
   const unmappedCount = useMemo(() => workTypes.filter(type => !workTypeCodes[type.id]).length, [workTypes, workTypeCodes]);
@@ -398,6 +447,9 @@ const PayrollDashboard = () => {
             onGenerateRun={generateRun}
             onReloadSetup={loadSetup}
             onImportsChanged={() => loadRun(period)}
+            onOpenWorkTypeCodes={openWorkTypeCodes}
+            justCreatedWorkTypeKeys={justCreatedWorkTypeKeys}
+            onWorkTypesCreated={recordCreatedWorkTypes}
           />
         )}
       </div>
