@@ -6,3 +6,4 @@
 - [x] Validate payroll workflow against live preview and confirm build diagnostics.
 - [x] Map each work type to one Future Systems E code (global, not per location).
 - [x] Check all upload actions for immediate readiness and clear prerequisites; preserve existing records and permissions.
+- [x] Format payroll effective dates, history, and week labels as MM/DD/YYYY and verify the result.

@@ -6,6 +6,7 @@ import { toast } from 'sonner';
 import { useAuth } from '@/contexts/AuthContext';
 import { logAction } from '@/lib/activityLogger';
 import { isPeriodEditable, isUnmappedImportRow } from '@/lib/payrollPeriod';
+import { formatPayrollDate } from '@/lib/utils';
 import { classifyImportJobWorkType, EmployeeTotalCheck, findMissingWorkTypeNames, JobMatchContext, lineBelongsToRow, matchJobToLine, nameVariants, normalizeEmployeeNumber, normalizeText, normalizeWorkTypeName, ParsedHoursRow, parseTimeCardRows, WorkTypeJobStatus } from '@/lib/timeCardParser';
 import { usePayCodes, payCodeLabel } from '@/hooks/usePayCodes';
 import { supabase } from '@/integrations/supabase/client';
@@ -284,7 +285,7 @@ export default function PayrollHoursImportTab({ period, openPeriods, onSelectPer
             <Label htmlFor="hours-week">Payroll week</Label>
             <Select value={period && editable ? period.id : ''} disabled={working} onValueChange={id => { const selected = openPeriods.find(item => item.id === id); if (selected) void onSelectPeriod(selected); }}>
               <SelectTrigger id="hours-week"><SelectValue placeholder="Select an open payroll week" /></SelectTrigger>
-              <SelectContent>{openPeriods.map(item => <SelectItem key={item.id} value={item.id}>{item.period_start} – {item.period_end} · {item.status}</SelectItem>)}</SelectContent>
+              <SelectContent>{openPeriods.map(item => <SelectItem key={item.id} value={item.id}>{formatPayrollDate(item.period_start)} – {formatPayrollDate(item.period_end)} · {item.status}</SelectItem>)}</SelectContent>
             </Select>
             {!period && <p className="text-sm text-muted-foreground">Select an open week before uploading hours.{openPeriods.length === 0 && ' Create one in Weekly Run first.'}</p>}
             {period && !editable && <p className="text-sm text-muted-foreground">This week is completed. Reopen it in Weekly Run or pick an open week before uploading hours.</p>}
@@ -293,7 +294,7 @@ export default function PayrollHoursImportTab({ period, openPeriods, onSelectPer
             <Input aria-label="Hours file" type="file" accept=".csv,.xlsx,.xls" disabled={working} onInput={event => setHoursFile(event.currentTarget.files?.[0] || null)} onChange={event => setHoursFile(event.currentTarget.files?.[0] || null)} />
             <p className="mt-2 text-sm text-muted-foreground">{hoursFile ? hoursFile.name : 'Choose a CSV or Excel file'}</p>
           </div>
-          <Button onClick={() => void preparePreview()} disabled={working || !hoursFile || !period || !editable}>{working ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Upload className="mr-2 h-4 w-4" />}{working ? 'Reading file…' : `Upload Hours for ${period ? `${period.period_start} – ${period.period_end}` : 'selected week'}`}</Button>
+          <Button onClick={() => void preparePreview()} disabled={working || !hoursFile || !period || !editable}>{working ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Upload className="mr-2 h-4 w-4" />}{working ? 'Reading file…' : `Upload Hours for ${period ? `${formatPayrollDate(period.period_start)} – ${formatPayrollDate(period.period_end)}` : 'selected week'}`}</Button>
         </CardContent>
       </Card>
 

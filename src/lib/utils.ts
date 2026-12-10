@@ -1,5 +1,6 @@
 import { clsx, type ClassValue } from "clsx";
 import { twMerge } from "tailwind-merge";
+import { format } from "date-fns";
 
 export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs));
@@ -15,4 +16,9 @@ export function parseLocalDate(dateString: string): Date {
     return new Date(year, month - 1, day);
   }
   return new Date(dateString);
+}
+
+/** Format date-only values without shifting the calendar day across timezones. */
+export function formatPayrollDate(dateString: string | null | undefined): string {
+  return dateString ? format(parseLocalDate(dateString), 'MM/dd/yyyy') : '—';
 }

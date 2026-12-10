@@ -11,6 +11,7 @@ import { Badge } from '@/components/ui/badge';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { supabase } from '@/integrations/supabase/client';
 import { usePayCodes, type PayCode } from '@/hooks/usePayCodes';
+import { formatPayrollDate } from '@/lib/utils';
 
 type SheetRow = {
   employee_id: string;
@@ -328,9 +329,9 @@ const PayrollRateSheet = () => {
                         {row.line ? (
                           <div>
                             <div>{money(row.line.rate)}</div>
-                            <div className="text-xs text-muted-foreground">since {row.line.effective_date}</div>
+                            <div className="text-xs text-muted-foreground">since {formatPayrollDate(row.line.effective_date)}</div>
                             {priorRates.slice(0, 2).map(line => (
-                              <div key={line.id} className="text-xs text-muted-foreground">was {money(line.rate)} {line.effective_date}–{line.end_date || 'open'}</div>
+                              <div key={line.id} className="text-xs text-muted-foreground">was {money(line.rate)} {formatPayrollDate(line.effective_date)}–{line.end_date ? formatPayrollDate(line.end_date) : 'open'}</div>
                             ))}
                           </div>
                         ) : <span className="text-destructive">Not set</span>}

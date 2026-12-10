@@ -3,6 +3,7 @@ import { useSearchParams } from 'react-router-dom';
 import { addDays, format, startOfWeek } from 'date-fns';
 import { CalendarRange, CheckCircle2, Download, Loader2, Lock, Plus, RefreshCw, Search, Unlock, Wallet } from 'lucide-react';
 import { resolveWeekEnd } from '@/lib/weekEnd';
+import { formatPayrollDate } from '@/lib/utils';
 import { logAction } from '@/lib/activityLogger';
 import { useAuth } from '@/contexts/AuthContext';
 import { canCompletePeriod, countUnmappedImports, ImportRowForCompletion, isPeriodEditable, visiblePayrollPeriods } from '@/lib/payrollPeriod';
@@ -343,7 +344,7 @@ const PayrollDashboard = () => {
                 <div className="space-y-2">
                   {period && <div className="flex justify-end"><Button size="sm" variant="ghost" onClick={() => setWeeksListOpen(false)}>Collapse</Button></div>}
                   {listedPeriods.length > 0 ? (
-                    <div className="overflow-auto"><Table><TableHeader><TableRow><TableHead>Week</TableHead><TableHead>Check Date</TableHead><TableHead>Status</TableHead><TableHead /></TableRow></TableHeader><TableBody>{listedPeriods.map(item => <TableRow key={item.id}><TableCell>{item.period_start} – {item.period_end}</TableCell><TableCell>{item.check_date || '—'}</TableCell><TableCell><span className={`rounded-full px-2 py-0.5 text-xs capitalize ${item.status === 'completed' ? 'bg-green-500/15 text-green-600' : 'bg-muted text-muted-foreground'}`}>{item.status}</span></TableCell><TableCell className="text-right"><Button size="sm" variant="ghost" onClick={() => selectPeriod(item)}>Open</Button></TableCell></TableRow>)}</TableBody></Table></div>
+                    <div className="overflow-auto"><Table><TableHeader><TableRow><TableHead>Week</TableHead><TableHead>Check Date</TableHead><TableHead>Status</TableHead><TableHead /></TableRow></TableHeader><TableBody>{listedPeriods.map(item => <TableRow key={item.id}><TableCell>{formatPayrollDate(item.period_start)} – {formatPayrollDate(item.period_end)}</TableCell><TableCell>{formatPayrollDate(item.check_date)}</TableCell><TableCell><span className={`rounded-full px-2 py-0.5 text-xs capitalize ${item.status === 'completed' ? 'bg-green-500/15 text-green-600' : 'bg-muted text-muted-foreground'}`}>{item.status}</span></TableCell><TableCell className="text-right"><Button size="sm" variant="ghost" onClick={() => selectPeriod(item)}>Open</Button></TableCell></TableRow>)}</TableBody></Table></div>
                   ) : (
                     <p className="text-sm text-muted-foreground">No open payroll weeks.</p>
                   )}
@@ -353,8 +354,8 @@ const PayrollDashboard = () => {
                 </div>
               ) : (
                 <div className="flex flex-wrap items-center gap-3 rounded-md border px-3 py-2 text-sm">
-                  <span className="font-medium">{period.period_start} – {period.period_end}</span>
-                  <span className="text-muted-foreground">Check date {period.check_date || '—'}</span>
+                  <span className="font-medium">{formatPayrollDate(period.period_start)} – {formatPayrollDate(period.period_end)}</span>
+                  <span className="text-muted-foreground">Check date {formatPayrollDate(period.check_date)}</span>
                   <span className={`rounded-full px-2 py-0.5 text-xs capitalize ${period.status === 'completed' ? 'bg-green-500/15 text-green-600' : 'bg-muted text-muted-foreground'}`}>{period.status}</span>
                   {showCompleted ? (
                     <Button size="sm" variant="ghost" className="ml-auto" onClick={() => setWeeksListOpen(true)}>Show all weeks ({periods.length})</Button>
