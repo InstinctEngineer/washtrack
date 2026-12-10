@@ -80,7 +80,7 @@ const PayrollRateSheet = () => {
   const [search, setSearch] = useState('');
   const [drafts, setDrafts] = useState<Record<string, { rate: string; effective: string }>>({});
   const [editing, setEditing] = useState<Row | null>(null);
-  const [editForm, setEditForm] = useState({ department: '', task_label: '', provider_employee_number: '', pay_type: '' });
+  const [editForm, setEditForm] = useState({ department: '', task_label: '', provider_employee_number: '', pay_type: '', effective_date: '' });
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -235,17 +235,21 @@ const PayrollRateSheet = () => {
       task_label: row.line.task_label,
       provider_employee_number: row.line.provider_employee_number || '',
       pay_type: row.line.pay_type,
+      effective_date: row.line.effective_date,
     });
   };
 
   const saveEdit = async () => {
     if (!editing?.line) return;
+    if (!editForm.effective_date) { toast.error('Enter an effective date'); return; }
+    if (editing.line.end_date && editForm.effective_date > editing.line.end_date) { toast.error('Effective date must be on or before the end date'); return; }
     setSaving(editing.key);
     const { error } = await supabase.from('payroll_employee_lines').update({
       department: editForm.department,
       task_label: editForm.task_label,
       provider_employee_number: editForm.provider_employee_number || null,
       pay_type: editForm.pay_type,
+      effective_date: editForm.effective_date,
     }).eq('id', editing.line.id);
     setSaving(null);
     if (error) { toast.error('Could not save the changes'); return; }
@@ -389,6 +393,7 @@ const PayrollRateSheet = () => {
             <div className="space-y-1"><Label>Task / location label</Label><Input value={editForm.task_label} onChange={event => setEditForm({ ...editForm, task_label: event.target.value })} /></div>
             <div className="space-y-1"><Label>Future Systems employee #</Label><Input value={editForm.provider_employee_number} onChange={event => setEditForm({ ...editForm, provider_employee_number: event.target.value })} /></div>
             <div className="space-y-1"><Label>Type</Label><Input value={editForm.pay_type} onChange={event => setEditForm({ ...editForm, pay_type: event.target.value })} /></div>
+            <div className="space-y-1"><Label htmlFor="editEffective">Effective date</Label><Input id="editEffective" type="date" value={editForm.effective_date} onChange={event => setEditForm({ ...editForm, effective_date: event.target.value })} /><p className="text-xs text-muted-foreground">Weeks ending before this date leave this line out of the draft.</p></div>
           </div>
           <DialogFooter>
             <Button variant="outline" onClick={() => setEditing(null)}>Cancel</Button>
