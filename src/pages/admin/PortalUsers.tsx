@@ -213,6 +213,7 @@ export default function PortalUsers() {
       .update({
         is_active: !u.is_active,
         disabled_reason: !u.is_active ? null : 'manual',
+        ...(!u.is_active ? { last_login_at: new Date().toISOString() } : {}),
       })
       .eq('id', u.id);
     setBusyId(null);

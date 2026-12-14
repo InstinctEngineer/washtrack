@@ -25,15 +25,17 @@ export default function PortalLogin() {
   const [disabledPhone, setDisabledPhone] = useState<string | null>(null);
   const [googleLoading, setGoogleLoading] = useState(false);
   const navigate = useNavigate();
-  const { user, isPortalUser, userRole, loading: authLoading } = useAuth();
+  const { user, isPortalUser, portalStatus, userRole, loading: authLoading } = useAuth();
 
   useEffect(() => {
     if (!authLoading && user && isPortalUser) {
-      navigate('/portal/dashboard', { replace: true });
+      if (portalStatus?.is_active && portalStatus.approval_status !== 'denied') {
+        navigate('/portal/dashboard', { replace: true });
+      }
     } else if (!authLoading && user && userRole) {
       navigate('/', { replace: true });
     }
-  }, [user, isPortalUser, userRole, authLoading, navigate]);
+  }, [user, isPortalUser, portalStatus, userRole, authLoading, navigate]);
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
