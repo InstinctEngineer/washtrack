@@ -1,0 +1,29 @@
+{
+  "version": 1,
+  "run_id": "01a29f94-046e-73c1-a50d-d6bbb5128190",
+  "refreshed_at": "2026-12-22T21:08:04.810913314Z",
+  "nudged_at": "2026-12-22T20:29:16.667Z",
+  "period": "December 15 to December 22, 2026",
+  "window": {
+    "from": "2026-12-15",
+    "to": "2026-12-22",
+    "visits": 88
+  },
+  "reports": [],
+  "steps": [
+    {
+      "id": "run-deep-security-scan",
+      "lane": "launch",
+      "title": "Run a deep security scan of the app",
+      "status": "open",
+      "problem": "Nobody has checked whether users can see or change each other's data",
+      "cause": "The app has never had a deep security scan, though washers, staff and fleet clients sign in to it.",
+      "kind": "change",
+      "source": "security-scan",
+      "cta": "Run a security scan",
+      "change": "Check every page and saved record for who can open it, so clients and washers see only their own.",
+      "message": "Please run a deep security scan of my app. It is live for everyone, washers log their washes in it and fleet clients sign in to the client portal, and it has never had a deep scan. This is step run-deep-security-scan in .lovable/north-star/next-steps.json.",
+      "context": "The app is live for everyone at its custom domain, last published 2026-12-14. Washers, managers, finance, admins and fleet clients (client portal) all sign in, and the app keeps washers' wash logs, payroll and billing records. Last deep security scan: never. 88 visits in the week from 2026-12-15 to 2026-12-22; 0 looked automated. Use the security scan to do the work."
+    }
+  ]
+}
