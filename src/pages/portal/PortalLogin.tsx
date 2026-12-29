@@ -29,11 +29,11 @@ export default function PortalLogin() {
   const { user, isPortalUser, portalStatus, userRole, loading: authLoading } = useAuth();
 
   // The dialog lives in this page's state, so it stays open after the sign-out.
-  const showDisabledAccount = useCallback(async (reason: string | null) => {
+  const showDisabledAccount = useCallback(async () => {
     if (handlingDisabled.current) return;
     handlingDisabled.current = true;
     const phone = await endDisabledPortalSession();
-    setDisabledAccount({ reason, phone });
+    setDisabledAccount({ phone });
   }, []);
 
   useEffect(() => {
@@ -42,7 +42,7 @@ export default function PortalLogin() {
         navigate('/portal/dashboard', { replace: true });
       } else if (portalStatus && !portalStatus.is_active && !loading) {
         // Arrived with a saved session; while signing in, handleLogin explains it instead.
-        showDisabledAccount(portalStatus.disabled_reason);
+        showDisabledAccount();
       }
     } else if (!authLoading && user && userRole) {
       navigate('/', { replace: true });
@@ -62,7 +62,7 @@ export default function PortalLogin() {
       if (recErr) throw recErr;
 
       if (result?.status === 'disabled') {
-        await showDisabledAccount(result.reason ?? null);
+        await showDisabledAccount();
         return;
       }
       if (result?.status === 'not_portal') {

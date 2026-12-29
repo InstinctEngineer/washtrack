@@ -2,10 +2,9 @@ import {
   Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle,
 } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
-import { getPortalLockMessage } from '@/lib/accountLock';
+import { ACCOUNT_LOCK_MESSAGE } from '@/lib/accountLock';
 
 export interface DisabledPortalAccount {
-  reason: string | null;
   phone: string | null;
 }
 
@@ -17,7 +16,7 @@ interface Props {
 
 export const PortalDisabledDialog = ({ account, onClose }: Props) => {
   if (!account) return null;
-  const { title, text } = getPortalLockMessage(account.reason);
+  const { title, text } = ACCOUNT_LOCK_MESSAGE;
 
   return (
     <Dialog open onOpenChange={(open) => !open && onClose()}>

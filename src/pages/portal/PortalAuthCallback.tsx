@@ -57,7 +57,7 @@ export default function PortalAuthCallback() {
       }
       if ((rec as any)?.status === 'disabled') {
         const phone = await endDisabledPortalSession();
-        setDisabledAccount({ reason: (rec as any).reason ?? null, phone });
+        setDisabledAccount({ phone });
         return;
       }
 

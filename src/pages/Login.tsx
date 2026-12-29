@@ -79,7 +79,7 @@ export default function Login() {
         const { data: portal } = await supabase.functions.invoke('record-portal-login');
         if (portal?.status === 'disabled') {
           const phone = await endDisabledPortalSession();
-          setDisabledAccount({ reason: portal.reason ?? null, phone });
+          setDisabledAccount({ phone });
           return;
         }
         if (portal?.status === 'ok') {
