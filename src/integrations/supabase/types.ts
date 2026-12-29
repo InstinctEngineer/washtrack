@@ -207,6 +207,7 @@ export type Database = {
           first_name: string | null
           id: string
           is_active: boolean
+          last_active_at: string | null
           last_login_at: string | null
           last_name: string | null
           onboarding_completed: boolean
@@ -228,6 +229,7 @@ export type Database = {
           first_name?: string | null
           id?: string
           is_active?: boolean
+          last_active_at?: string | null
           last_login_at?: string | null
           last_name?: string | null
           onboarding_completed?: boolean
@@ -248,6 +250,7 @@ export type Database = {
           first_name?: string | null
           id?: string
           is_active?: boolean
+          last_active_at?: string | null
           last_login_at?: string | null
           last_name?: string | null
           onboarding_completed?: boolean

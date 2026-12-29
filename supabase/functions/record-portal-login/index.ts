@@ -33,7 +33,7 @@ serve(async (req) => {
 
     const { data: portal } = await admin
       .from('client_portal_users')
-      .select('id, is_active, last_login_at, created_at, disabled_reason, approval_status, onboarding_completed')
+      .select('id, is_active, disabled_reason, approval_status, onboarding_completed')
       .eq('auth_user_id', uid)
       .maybeSingle();
 
@@ -43,21 +43,11 @@ serve(async (req) => {
       });
     }
 
-    const NINETY_DAYS_MS = 90 * 24 * 60 * 60 * 1000;
-    const referenceTime = portal.last_login_at ?? portal.created_at;
-    const stale = referenceTime && (Date.now() - new Date(referenceTime).getTime() > NINETY_DAYS_MS);
-
-    if (!portal.is_active || stale) {
-      // Auto-disable if not yet
-      if (portal.is_active) {
-        await admin
-          .from('client_portal_users')
-          .update({ is_active: false, disabled_reason: 'inactivity_90d' })
-          .eq('id', portal.id);
-      }
+    // The 90-day inactivity rule lives only in public.disable_inactive_portal_users().
+    if (!portal.is_active) {
       // Revoke all sessions for this user
       try { await admin.auth.admin.signOut(uid); } catch (_) { /* ignore */ }
-      return new Response(JSON.stringify({ status: 'disabled', reason: 'inactivity_90d' }), {
+      return new Response(JSON.stringify({ status: 'disabled', reason: portal.disabled_reason }), {
         status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' },
       });
     }
