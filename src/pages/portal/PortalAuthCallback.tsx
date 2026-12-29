@@ -1,15 +1,13 @@
 import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { supabase } from '@/integrations/supabase/client';
-import {
-  Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle,
-} from '@/components/ui/dialog';
-import { Button } from '@/components/ui/button';
+import { endDisabledPortalSession } from '@/lib/portalSession';
+import { PortalDisabledDialog, type DisabledPortalAccount } from '@/components/PortalDisabledDialog';
 import { toast } from '@/hooks/use-toast';
 
 export default function PortalAuthCallback() {
   const navigate = useNavigate();
-  const [disabledPhone, setDisabledPhone] = useState<string | null>(null);
+  const [disabledAccount, setDisabledAccount] = useState<DisabledPortalAccount | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -58,13 +56,8 @@ export default function PortalAuthCallback() {
         return;
       }
       if ((rec as any)?.status === 'disabled') {
-        const { data: setting } = await supabase
-          .from('system_settings')
-          .select('setting_value')
-          .eq('setting_key', 'portal_support_phone')
-          .maybeSingle();
-        await supabase.auth.signOut();
-        setDisabledPhone(setting?.setting_value ?? null);
+        const phone = await endDisabledPortalSession();
+        setDisabledAccount({ reason: (rec as any).reason ?? null, phone });
         return;
       }
 
@@ -111,25 +104,10 @@ export default function PortalAuthCallback() {
         <p>Finishing sign-in…</p>
       </div>
 
-      <Dialog open={disabledPhone !== null} onOpenChange={(o) => {
-        if (!o) { setDisabledPhone(null); navigate('/portal/login', { replace: true }); }
-      }}>
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>Account Disabled</DialogTitle>
-            <DialogDescription>
-              Your client portal account has been disabled.
-              Please call our office to have it re-enabled.
-            </DialogDescription>
-          </DialogHeader>
-          <div className="py-2 text-center text-lg font-semibold">
-            {disabledPhone || 'Contact our office'}
-          </div>
-          <DialogFooter>
-            <Button className="w-full" onClick={() => { setDisabledPhone(null); navigate('/portal/login', { replace: true }); }}>OK</Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+      <PortalDisabledDialog
+        account={disabledAccount}
+        onClose={() => { setDisabledAccount(null); navigate('/portal/login', { replace: true }); }}
+      />
     </div>
   );
 }

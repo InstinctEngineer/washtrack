@@ -4,7 +4,9 @@ import { Helmet } from 'react-helmet-async';
 import { Eye } from 'lucide-react';
 import { supabase } from '@/integrations/supabase/client';
 import { logAuthEvent } from '@/lib/activityLogger';
-import { getSignInErrorMessage } from '@/lib/signInError';
+import { getSignInErrorMessage } from '@/lib/accountLock';
+import { endDisabledPortalSession } from '@/lib/portalSession';
+import { PortalDisabledDialog, type DisabledPortalAccount } from '@/components/PortalDisabledDialog';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -26,15 +28,18 @@ export default function Login() {
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+  const [disabledAccount, setDisabledAccount] = useState<DisabledPortalAccount | null>(null);
   const navigate = useNavigate();
-  const { user, userRole, loading: authLoading } = useAuth();
+  const { user, userRole, isPortalUser, loading: authLoading } = useAuth();
 
   // Redirect if already authenticated
   useEffect(() => {
     if (!authLoading && user && userRole) {
       navigate(getDashboardPath(userRole), { replace: true });
+    } else if (!authLoading && user && isPortalUser && !loading) {
+      navigate('/', { replace: true });
     }
-  }, [user, userRole, authLoading, navigate]);
+  }, [user, userRole, isPortalUser, authLoading, loading, navigate]);
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -70,6 +75,18 @@ export default function Login() {
       const highestRole = await getUserHighestRole(data.user.id);
 
       if (!highestRole) {
+        // Client portal customers sometimes sign in here
+        const { data: portal } = await supabase.functions.invoke('record-portal-login');
+        if (portal?.status === 'disabled') {
+          const phone = await endDisabledPortalSession();
+          setDisabledAccount({ reason: portal.reason ?? null, phone });
+          return;
+        }
+        if (portal?.status === 'ok') {
+          navigate('/', { replace: true });
+          return;
+        }
+
         logAuthEvent('auth_error', { 
           user_id: data.user.id, 
           email, 
@@ -192,6 +209,8 @@ export default function Login() {
           </form>
         </CardContent>
       </Card>
+
+      <PortalDisabledDialog account={disabledAccount} onClose={() => setDisabledAccount(null)} />
     </div>
   );
 }

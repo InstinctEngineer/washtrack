@@ -50,6 +50,13 @@
       "when": 1798576308804,
       "tag": "0006_internal_inactivity_lockout",
       "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1798576602406,
+      "tag": "0007_end_sessions_of_locked_accounts",
+      "breakpoints": true
     }
   ]
 }

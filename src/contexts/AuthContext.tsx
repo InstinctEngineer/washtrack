@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useState } from 'react';
+import { createContext, useContext, useEffect, useRef, useState } from 'react';
 import { User as SupabaseUser, Session } from '@supabase/supabase-js';
 import { supabase } from '@/integrations/supabase/client';
 import { User, UserRole, UserLocation } from '@/types/database';
@@ -36,6 +36,7 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
   const [isPortalUser, setIsPortalUser] = useState(false);
   const [portalStatus, setPortalStatus] = useState<PortalStatus | null>(null);
   const [loading, setLoading] = useState(true);
+  const currentUserId = useRef<string | null>(null);
 
   // We'll handle navigation separately to avoid hook context issues
   const checkPasswordReset = (currentUser: SupabaseUser, profile: User | null) => {
@@ -64,6 +65,8 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
           .select('id, approval_status, is_active, onboarding_completed, disabled_reason')
           .eq('auth_user_id', userId)
           .maybeSingle();
+        // Signed out meanwhile: don't let this account's status reach the next sign-in
+        if (currentUserId.current !== userId) return;
         if (portal) {
           setIsPortalUser(true);
           setPortalStatus({
@@ -138,6 +141,7 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
     // Set up auth state listener
     const { data: { subscription } } = supabase.auth.onAuthStateChange(
       (event, session) => {
+        currentUserId.current = session?.user?.id ?? null;
         setSession(session);
         setUser(session?.user ?? null);
         
@@ -160,6 +164,8 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
         } else {
           setUserProfile(null);
           setUserRole(null);
+          setIsPortalUser(false);
+          setPortalStatus(null);
           setLoading(false);
         }
       }
@@ -167,6 +173,7 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
 
     // Check for existing session
     supabase.auth.getSession().then(({ data: { session } }) => {
+      currentUserId.current = session?.user?.id ?? null;
       setSession(session);
       setUser(session?.user ?? null);
       

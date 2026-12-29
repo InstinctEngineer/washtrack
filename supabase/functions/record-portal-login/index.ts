@@ -46,7 +46,7 @@ serve(async (req) => {
     // The inactivity rule lives only in public.disable_inactive_portal_users().
     if (!portal.is_active) {
       // Revoke all sessions for this user
-      try { await admin.auth.admin.signOut(uid); } catch (_) { /* ignore */ }
+      try { await admin.auth.admin.signOut(token, 'global'); } catch (_) { /* ignore */ }
       return new Response(JSON.stringify({ status: 'disabled', reason: portal.disabled_reason }), {
         status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' },
       });
