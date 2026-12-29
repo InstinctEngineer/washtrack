@@ -638,6 +638,40 @@ export type Database = {
         }
         Relationships: []
       }
+      internal_account_activity: {
+        Row: {
+          last_active_at: string | null
+          locked_at: string | null
+          user_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          last_active_at?: string | null
+          locked_at?: string | null
+          user_id: string
+        }
+        Update: {
+          last_active_at?: string | null
+          locked_at?: string | null
+          user_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "internal_account_activity_user_id_fkey"
+            columns: ["user_id"]
+            isOneToOne: true
+            referencedRelation: "users"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "internal_account_activity_user_id_fkey"
+            columns: ["user_id"]
+            isOneToOne: true
+            referencedRelation: "users_safe_view"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       locations: {
         Row: {
           address: string | null
@@ -2160,6 +2194,7 @@ export type Database = {
       }
     }
     Functions: {
+      auth_last_seen: { Args: { _user_id: string }; Returns: string }
       auto_update_cutoff_date: {
         Args: Record<PropertyKey, never>
         Returns: undefined
@@ -2387,6 +2422,10 @@ export type Database = {
       is_portal_approved: { Args: { _user_id: string }; Returns: boolean }
       is_portal_user: { Args: { _user_id: string }; Returns: boolean }
       is_super_admin: { Args: { _user_id: string }; Returns: boolean }
+      lock_idle_internal_users: {
+        Args: Record<PropertyKey, never>
+        Returns: number
+      }
       portal_has_location: {
         Args: { _location_id: string; _user_id: string }
         Returns: boolean
@@ -2395,6 +2434,7 @@ export type Database = {
         Args: { retention_days?: number }
         Returns: number
       }
+      unlock_internal_user: { Args: { _user_id: string }; Returns: undefined }
     }
     Enums: {
       app_role: "employee" | "manager" | "finance" | "admin" | "super_admin"

@@ -64,7 +64,16 @@ const Users = () => {
         .from("user_locations")
         .select("user_id, location_id, is_primary");
 
+      // Fetch accounts locked for inactivity
+      const { data: lockedData, error: lockedError } = await supabase
+        .from("internal_account_activity")
+        .select("user_id, locked_at")
+        .not("locked_at", "is", null);
+
+      if (lockedError) throw lockedError;
+
       // Create lookup maps
+      const lockedMap = new Map(lockedData.map(l => [l.user_id, l.locked_at]));
       const locationMap = new Map(locationsData?.map(l => [l.id, l.name]) || []);
       const managerMap = new Map(managersData?.map(m => [m.id, m.name]) || []);
 
@@ -73,6 +82,7 @@ const Users = () => {
         const userLocs = userLocationsData?.filter(ul => ul.user_id === user.id) || [];
         return {
           ...user,
+          locked_at: lockedMap.get(user.id) ?? null,
           location: user.location_id ? { name: locationMap.get(user.location_id) || "Unknown" } : null,
           manager: user.manager_id ? { name: managerMap.get(user.manager_id) || "Unknown" } : null,
           locations: userLocs.map(ul => ({
@@ -90,6 +100,7 @@ const Users = () => {
         locations?: Array<{ name: string; is_primary: boolean }>;
         credentials_shared_at?: string | null;
         must_change_password?: boolean;
+        locked_at?: string | null;
       })[];
     },
   });

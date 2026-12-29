@@ -4,6 +4,7 @@ import { Helmet } from 'react-helmet-async';
 import { Eye } from 'lucide-react';
 import { supabase } from '@/integrations/supabase/client';
 import { useAuth } from '@/contexts/AuthContext';
+import { getSignInErrorMessage } from '@/lib/signInError';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -76,7 +77,7 @@ export default function PortalLogin() {
       if (approval === 'pending') { navigate('/portal/pending', { replace: true }); return; }
       navigate('/portal/dashboard', { replace: true });
     } catch (err: any) {
-      setError(err.message || 'Failed to sign in.');
+      setError(getSignInErrorMessage(err, 'Failed to sign in.'));
     } finally {
       setLoading(false);
     }

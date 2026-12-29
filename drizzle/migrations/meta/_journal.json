@@ -43,6 +43,13 @@
       "when": 1798575778847,
       "tag": "0005_portal_inactivity_365_days",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1798576308804,
+      "tag": "0006_internal_inactivity_lockout",
+      "breakpoints": true
     }
   ]
 }

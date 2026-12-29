@@ -18,7 +18,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Badge } from "@/components/ui/badge";
-import { Edit, Search, KeyRound, ChevronDown, Copy, Mail, Loader2, Trash2 } from "lucide-react";
+import { Edit, Search, KeyRound, ChevronDown, Copy, Mail, Loader2, Trash2, LockOpen } from "lucide-react";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Collapsible, CollapsibleContent } from "@/components/ui/collapsible";
 import { cn } from "@/lib/utils";
@@ -55,6 +55,7 @@ interface UserTableProps {
     locations?: Array<{ name: string; is_primary: boolean }>;
     credentials_shared_at?: string | null;
     must_change_password?: boolean;
+    locked_at?: string | null;
   })[];
   roleMap: Map<string, string>;
   isLoading: boolean;
@@ -143,6 +144,7 @@ export const UserTable = ({
   const [isTableOpen, setIsTableOpen] = useState(true);
   const [resendingFor, setResendingFor] = useState<string | null>(null);
   const [resettingFor, setResettingFor] = useState<string | null>(null);
+  const [unlockingFor, setUnlockingFor] = useState<string | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<User | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
   const [manualResetTarget, setManualResetTarget] = useState<User | null>(null);
@@ -292,6 +294,28 @@ export const UserTable = ({
       });
     } finally {
       setIsDeleting(false);
+    }
+  };
+
+  const handleUnlock = async (user: User) => {
+    setUnlockingFor(user.id);
+    try {
+      const { error } = await supabase.rpc("unlock_internal_user", { _user_id: user.id });
+      if (error) throw error;
+      toast({
+        title: "Account unlocked",
+        description: `${user.name} can sign in again.`,
+      });
+      onRefresh();
+    } catch (err: any) {
+      console.error("unlock_internal_user error:", err);
+      toast({
+        title: "Failed to unlock account",
+        description: err.message || "Unknown error",
+        variant: "destructive",
+      });
+    } finally {
+      setUnlockingFor(null);
     }
   };
 
@@ -452,6 +476,11 @@ export const UserTable = ({
                         <Badge variant={user.is_active ? "default" : "secondary"}>
                           {user.is_active ? "Active" : "Inactive"}
                         </Badge>
+                        {user.locked_at && (
+                          <Badge variant="destructive" className="whitespace-nowrap">
+                            Locked (inactivity)
+                          </Badge>
+                        )}
                         {user.must_change_password && (
                           <Button
                             type="button"
@@ -474,6 +503,21 @@ export const UserTable = ({
                     </TableCell>
                     <TableCell>
                       <div className="flex gap-1">
+                        {user.locked_at && (
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            onClick={() => handleUnlock(user)}
+                            disabled={unlockingFor === user.id}
+                          >
+                            {unlockingFor === user.id ? (
+                              <Loader2 className="h-4 w-4 animate-spin" />
+                            ) : (
+                              <LockOpen className="h-4 w-4" />
+                            )}
+                            Unlock
+                          </Button>
+                        )}
                         <Button
                           variant="ghost"
                           size="sm"

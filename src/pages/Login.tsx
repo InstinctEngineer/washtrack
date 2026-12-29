@@ -4,6 +4,7 @@ import { Helmet } from 'react-helmet-async';
 import { Eye } from 'lucide-react';
 import { supabase } from '@/integrations/supabase/client';
 import { logAuthEvent } from '@/lib/activityLogger';
+import { getSignInErrorMessage } from '@/lib/signInError';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -91,7 +92,7 @@ export default function Login() {
       // Redirect to dashboard based on highest role
       navigate(getDashboardPath(highestRole));
     } catch (err: any) {
-      setError(err.message || 'Failed to sign in. Please check your credentials.');
+      setError(getSignInErrorMessage(err, 'Failed to sign in. Please check your credentials.'));
     } finally {
       setLoading(false);
     }
