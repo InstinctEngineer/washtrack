@@ -47,7 +47,7 @@ export default function PortalAuthCallback() {
         return;
       }
 
-      // 90-day check
+      // Disabled-account check
       const { data: rec, error: recErr } =
         await supabase.functions.invoke('record-portal-login');
       if (cancelled) return;
@@ -118,7 +118,7 @@ export default function PortalAuthCallback() {
           <DialogHeader>
             <DialogTitle>Account Disabled</DialogTitle>
             <DialogDescription>
-              Your client portal account has been disabled due to 90 days of inactivity.
+              Your client portal account has been disabled.
               Please call our office to have it re-enabled.
             </DialogDescription>
           </DialogHeader>

@@ -45,7 +45,7 @@ export default function PortalLogin() {
       const { data, error: signInError } = await supabase.auth.signInWithPassword({ email, password });
       if (signInError) throw signInError;
 
-      // Call record-portal-login to check 90-day lockout and update last_login_at
+      // Call record-portal-login for the disabled-account check and to update last_login_at
       const { data: result, error: recErr } = await supabase.functions.invoke('record-portal-login');
       if (recErr) throw recErr;
 
@@ -184,7 +184,7 @@ export default function PortalLogin() {
           <DialogHeader>
             <DialogTitle>Account Disabled</DialogTitle>
             <DialogDescription>
-              Your client portal account has been disabled due to 90 days of inactivity.
+              Your client portal account has been disabled.
               Please call our office to have it re-enabled.
             </DialogDescription>
           </DialogHeader>

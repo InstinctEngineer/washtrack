@@ -324,7 +324,7 @@ export default function PortalUsers() {
                       <Badge variant={u.is_active ? 'default' : 'secondary'}>
                         {u.is_active
                           ? 'Active'
-                          : `Inactive${u.disabled_reason === 'inactivity_90d' ? ' (90d)' : ''}`}
+                          : `Inactive${u.disabled_reason === 'inactivity' || u.disabled_reason === 'inactivity_90d' ? ' (inactivity)' : ''}`}
                       </Badge>
                     </TableCell>
                     <TableCell>

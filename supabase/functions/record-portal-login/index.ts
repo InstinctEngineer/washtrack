@@ -43,7 +43,7 @@ serve(async (req) => {
       });
     }
 
-    // The 90-day inactivity rule lives only in public.disable_inactive_portal_users().
+    // The inactivity rule lives only in public.disable_inactive_portal_users().
     if (!portal.is_active) {
       // Revoke all sessions for this user
       try { await admin.auth.admin.signOut(uid); } catch (_) { /* ignore */ }
