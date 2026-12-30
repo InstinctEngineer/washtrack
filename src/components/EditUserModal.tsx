@@ -265,12 +265,17 @@ export const EditUserModal = ({
         }
       }
 
-      const { error: userError } = await supabase
+      const { data: updatedRows, error: userError } = await supabase
         .from("users")
         .update(updateData)
-        .eq("id", user.id);
+        .eq("id", user.id)
+        .select("id");
 
       if (userError) throw userError;
+      // Access rules skip a row the caller may not change without returning an error.
+      if (!updatedRows?.length) {
+        throw new Error("No changes were saved. You may not have permission to edit this user.");
+      }
 
       if (employeeIdChanged) {
         logAction("employee_id_change", user.name, {
@@ -623,17 +628,23 @@ export const EditUserModal = ({
               </div>
             )}
 
-            <div className="flex items-center space-x-2">
-              <Switch
-                id="is_active"
-                checked={formData.is_active}
-                onCheckedChange={(checked) =>
-                  setFormData({ ...formData, is_active: checked })
-                }
-              />
-              <Label htmlFor="is_active">
-                Active Status: {formData.is_active ? "Active" : "Inactive"}
-              </Label>
+            <div className="space-y-2">
+              <div className="flex items-center space-x-2">
+                <Switch
+                  id="is_active"
+                  aria-describedby="is_active_help"
+                  checked={formData.is_active}
+                  onCheckedChange={(checked) =>
+                    setFormData({ ...formData, is_active: checked })
+                  }
+                />
+                <Label htmlFor="is_active">
+                  Active Status: {formData.is_active ? "Active" : "Inactive"}
+                </Label>
+              </div>
+              <p id="is_active_help" className="text-xs text-muted-foreground">
+                Inactive accounts can't sign in. Reactivating restores access.
+              </p>
             </div>
 
             <div className="flex justify-end gap-2 pt-4">

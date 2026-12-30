@@ -2194,6 +2194,10 @@ export type Database = {
       }
     }
     Functions: {
+      assert_can_manage_sign_in: {
+        Args: { _user_id: string }
+        Returns: undefined
+      }
       auth_last_seen: { Args: { _user_id: string }; Returns: string }
       auto_update_cutoff_date: {
         Args: Record<PropertyKey, never>
